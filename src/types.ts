@@ -71,6 +71,10 @@ export interface WriteOptions {
   retry?: boolean;
 }
 
+export interface PetUpdateOptions extends WriteOptions {
+  expectedUpdatedAt?: string;
+}
+
 // ---------------------------------------------------------------------------
 // Pet types
 // ---------------------------------------------------------------------------

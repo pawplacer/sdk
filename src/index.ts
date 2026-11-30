@@ -2,6 +2,7 @@ export { PawPlacerClient } from "./client";
 export {
   PawPlacerApiError,
   PawPlacerResponseValidationError,
+  PawPlacerStaleUpdateError,
 } from "./errors";
 export type { CacheSnapshot } from "./cache";
 export type { AdoptionFeesApi } from "./resources/adoption-fees";

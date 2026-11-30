@@ -8,6 +8,7 @@ import {
   requireId,
   requireString,
 } from "../internal";
+import { PawPlacerStaleUpdateError } from "../errors";
 import type { RequestManager } from "../request-manager";
 import type {
   CustomField,
@@ -16,6 +17,7 @@ import type {
   PetListParams,
   PetListResponse,
   PetUpdateInput,
+  PetUpdateOptions,
   WriteOptions,
 } from "../types";
 import {
@@ -186,18 +188,33 @@ export class PetsApi {
   async update(
     idOrCustomId: string,
     data: PetUpdateInput,
-    options?: WriteOptions,
+    options?: PetUpdateOptions,
   ): Promise<Pet> {
     const identifier = requireId(idOrCustomId, "Pet");
     const json = normalizePetPayload(data, "update");
     if (Object.keys(json).length === 0) {
       throw new Error("Pet update payload must include at least one field");
     }
+    const { expectedUpdatedAt, ...writeOptions } = options ?? {};
+    const expected = optionalString(
+      expectedUpdatedAt,
+      "Pet",
+      "expectedUpdatedAt",
+    );
     const pet = validatePet(
-      await this.requests.patch(`api/pets/${encodeURIComponent(identifier)}`, {
-        json,
-        ...options,
-      }),
+      await this.requests
+        .patch(`api/pets/${encodeURIComponent(identifier)}`, {
+          json,
+          ...writeOptions,
+          ...(expected ? { headers: { "X-Expected-Updated-At": expected } } : {}),
+        })
+        .catch((error: unknown) => {
+          if (error instanceof PawPlacerStaleUpdateError) {
+            this.requests.invalidate("pets:get:");
+            this.requests.invalidate("pets:list:");
+          }
+          throw error;
+        }),
     );
     this.requests.invalidate("pets:list:");
     this.requests.invalidate(`pets:get:${pet.id}`);

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { PawPlacerResponseValidationError } from "../src/errors";
+import {
+  PawPlacerApiError,
+  PawPlacerResponseValidationError,
+  PawPlacerStaleUpdateError,
+} from "../src/errors";
 import {
   MINIMAL_PET_INPUT,
   PET_ID,
@@ -260,6 +264,89 @@ describe("pets.update", () => {
 
     expect(pet.description).toBe("new");
     expect(stub.requests.map((r) => r.method)).toEqual(["GET", "PATCH", "GET"]);
+  });
+
+  it("sends expectedUpdatedAt as X-Expected-Updated-At alongside the idempotency key", async () => {
+    stub.handler = () => ({ body: makePet() });
+
+    await stub.client().pets.update(
+      PET_ID,
+      { description: "new" },
+      { expectedUpdatedAt: "2026-11-28T21:28:11.123456+00:00" },
+    );
+
+    const req = stub.requests[0];
+    expect(req.headers["x-expected-updated-at"]).toBe(
+      "2026-11-28T21:28:11.123456+00:00",
+    );
+    expect(req.headers["idempotency-key"]).toMatch(UUID_PATTERN);
+    expect(req.body).toEqual({ description: "new" });
+  });
+
+  it("omits X-Expected-Updated-At when no expectedUpdatedAt is given", async () => {
+    stub.handler = () => ({ body: makePet() });
+
+    await stub.client().pets.update(PET_ID, { description: "new" }, { expectedUpdatedAt: " " });
+
+    expect(stub.requests[0].headers["x-expected-updated-at"]).toBeUndefined();
+  });
+
+  it("throws PawPlacerStaleUpdateError with the current updated_at on 412 stale_update, without retrying", async () => {
+    stub.handler = () => ({
+      status: 412,
+      body: {
+        error: "This pet changed after your integration read it.",
+        code: "stale_update",
+        current_updated_at: "2026-11-28T21:30:00.654321+00:00",
+        request_id: "req-412",
+      },
+    });
+
+    const error = await stub
+      .client()
+      .pets.update(PET_ID, { description: "new" }, { expectedUpdatedAt: "2026-11-28T21:28:11.123456+00:00" })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(PawPlacerStaleUpdateError);
+    expect(error).toBeInstanceOf(PawPlacerApiError);
+    expect(error).toMatchObject({
+      status: 412,
+      code: "stale_update",
+      requestId: "req-412",
+      currentUpdatedAt: "2026-11-28T21:30:00.654321+00:00",
+    });
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it("re-reads the pet from the API after a stale update instead of the cache", async () => {
+    stub.handler = (req) =>
+      req.method === "PATCH"
+        ? {
+            status: 412,
+            body: { error: "Stale", code: "stale_update", current_updated_at: "2026-11-28T21:30:00Z" },
+          }
+        : {
+            body: makePet({ updated_at: "2026-11-28T21:30:00Z" }),
+            headers: { "cache-control": "max-age=60" },
+          };
+    const client = stub.client();
+
+    await client.pets.get(PET_ID);
+    await client.pets
+      .update(PET_ID, { description: "new" }, { expectedUpdatedAt: "2026-11-28T21:28:00Z" })
+      .catch(() => undefined);
+    await client.pets.get(PET_ID);
+
+    expect(stub.requests.map((r) => r.method)).toEqual(["GET", "PATCH", "GET"]);
+  });
+
+  it("keeps other 412 responses as plain PawPlacerApiError", async () => {
+    stub.handler = () => ({ status: 412, body: { error: "Nope", code: "other" } });
+
+    const error = await stub.client().pets.update(PET_ID, { description: "new" }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(PawPlacerApiError);
+    expect(error).not.toBeInstanceOf(PawPlacerStaleUpdateError);
   });
 });
 
