@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-30
+
 ### Added
 
 - `pets.update(id, input, { expectedUpdatedAt })` sends the pet's `updated_at` from your last read as `X-Expected-Updated-At`. If the pet changed since, the API refuses the update with 412 and the SDK throws `PawPlacerStaleUpdateError`, whose `currentUpdatedAt` holds the pet's current `updated_at`. A stale update also clears cached pets, so the next read is current.
