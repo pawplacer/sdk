@@ -90,6 +90,34 @@ Pass the pet UUID or the `custom_id` you assigned. Send only the fields you want
 
 To clear a field, send an empty value: `[]` for lists like `image_urls` or `special_needs`, and `""` for text like `description`, `weight`, `intake_date`, or `adoption_fee`. `null` isn't accepted. `custom_field_data` is merged into the existing data, so keys you leave out are kept.
 
+#### Don't overwrite newer edits
+
+Staff can edit a pet in PawPlacer while your code is working on it. Pass the `updated_at` from your last read as `expectedUpdatedAt`, and the update is saved only if the pet hasn't changed since:
+
+```typescript
+import { PawPlacerStaleUpdateError } from "pawplacer-sdk";
+
+const pet = await pawplacer.pets.get(petId);
+
+try {
+  const updated = await pawplacer.pets.update(
+    pet.id,
+    { description: proposedDescription },
+    { expectedUpdatedAt: pet.updated_at },
+  );
+  // keep updated.updated_at for the next update
+} catch (error) {
+  if (error instanceof PawPlacerStaleUpdateError) {
+    error.currentUpdatedAt; // the pet's updated_at now
+    // read the pet again, reapply your change, and retry
+  } else {
+    throw error;
+  }
+}
+```
+
+Pass `updated_at` exactly as the API returned it; the match is to the microsecond. A stale update changes nothing, isn't retried, and clears the SDK's cached copies of pets so the next `pets.get` reads the current version. Any change to the pet moves `updated_at`, including automated ones such as a status change when an adoption completes. Without `expectedUpdatedAt`, updates save as before.
+
 ### Custom fields
 
 ```typescript
@@ -269,6 +297,7 @@ Invalid input, such as a missing required field, throws a plain `Error` before a
 | 403 | The key's scope doesn't allow this (for example, a `read` key on a write) |
 | 404 | Not found |
 | 409 | Idempotency key reused with a different payload, or the application form changed |
+| 412 | The pet changed after the `expectedUpdatedAt` you sent. Thrown as `PawPlacerStaleUpdateError` |
 | 429 | Rate limited. `lastResponseMeta.rateLimit.retryAfter` says how long to wait |
 
 ## Caching

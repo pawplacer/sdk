@@ -85,7 +85,24 @@ export class PawPlacerApiError extends Error {
     if (apiError.request_id === "unknown" && headerRequestId) {
       apiError.request_id = headerRequestId;
     }
+    if (status === 412 && apiError.code === "stale_update") {
+      return new PawPlacerStaleUpdateError(apiError, status, { cause });
+    }
     return new PawPlacerApiError(apiError, status, { cause });
+  }
+}
+
+export class PawPlacerStaleUpdateError extends PawPlacerApiError {
+  readonly currentUpdatedAt: string | null;
+
+  constructor(
+    apiError: ApiError,
+    status: number,
+    options?: { cause?: unknown },
+  ) {
+    super(apiError, status, options);
+    this.name = "PawPlacerStaleUpdateError";
+    this.currentUpdatedAt = nonEmptyString(apiError.current_updated_at);
   }
 }
 

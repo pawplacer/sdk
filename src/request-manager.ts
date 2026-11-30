@@ -19,6 +19,7 @@ export interface WriteOptions {
   idempotencyKey?: string | false;
   /** Retry on 5xx/429/timeouts. Defaults to true when an idempotency key is sent. */
   retry?: boolean;
+  headers?: Record<string, string>;
 }
 
 function parseInteger(value: string | null): number | undefined {
@@ -155,17 +156,23 @@ export class RequestManager {
   private async write<T>(
     method: "post" | "patch",
     path: string,
-    { json, searchParams, idempotencyKey, retry }: WriteOptions,
+    { json, searchParams, idempotencyKey, retry, headers }: WriteOptions,
   ): Promise<T> {
     const key =
       idempotencyKey === false
         ? undefined
         : (idempotencyKey ?? globalThis.crypto.randomUUID());
     const shouldRetry = retry ?? key !== undefined;
+    const requestHeaders = {
+      ...headers,
+      ...(key ? { "Idempotency-Key": key } : {}),
+    };
     const response = await this.send(method, path, {
       json,
       searchParams,
-      ...(key ? { headers: { "Idempotency-Key": key } } : {}),
+      ...(Object.keys(requestHeaders).length > 0
+        ? { headers: requestHeaders }
+        : {}),
       // GET is the only method retried by default; writes opt in per request.
       ...(shouldRetry ? { retry: { methods: [method] } } : {}),
     });

@@ -12,6 +12,7 @@ describe("package entrypoint", () => {
       "PawPlacerApiError",
       "PawPlacerClient",
       "PawPlacerResponseValidationError",
+      "PawPlacerStaleUpdateError",
       "SDK_VERSION",
     ]);
   });
