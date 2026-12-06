@@ -1,4 +1,4 @@
-export { PawPlacerClient } from "./client";
+export { DEFAULT_API_URL, PawPlacerClient } from "./client";
 export {
   PawPlacerApiError,
   PawPlacerResponseValidationError,

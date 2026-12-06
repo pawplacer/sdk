@@ -9,7 +9,7 @@ import { PetsApi } from "./resources/pets";
 import type { ApiResponseMeta, PawPlacerConfig } from "./types";
 import { SDK_VERSION } from "./version";
 
-const DEFAULT_API_URL = "https://pawplacer.com";
+export const DEFAULT_API_URL = "https://www.pawplacer.com";
 
 function resolveApiKey(apiKey: string | undefined): string {
   const env = (
@@ -44,9 +44,11 @@ export class PawPlacerClient {
       ? (...args: unknown[]) => console.debug("[PawPlacer SDK]", ...args)
       : undefined;
 
+    const totalTimeout = config.totalTimeout ?? config.timeout ?? 30_000;
     const http = ky.create({
       prefix: (config.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/, ""),
-      timeout: config.timeout ?? 30_000,
+      totalTimeout,
+      timeout: config.timeout ?? 10_000,
       headers: {
         Accept: "application/json",
         "User-Agent": `pawplacer-sdk/${SDK_VERSION}`,
@@ -58,6 +60,7 @@ export class PawPlacerClient {
         methods: ["get"],
         statusCodes: [408, 429, 500, 502, 503, 504],
         backoffLimit: config.retryBackoffLimit ?? 3000,
+        retryOnTimeout: true,
       },
       hooks: log
         ? {
@@ -84,9 +87,9 @@ export class PawPlacerClient {
                 : undefined,
           });
 
-    this.requests = new RequestManager(http, this.cache);
+    this.requests = new RequestManager(http, this.cache, totalTimeout);
     this.pets = new PetsApi(this.requests);
-    this.people = new PeopleApi(this.requests, this.pets);
+    this.people = new PeopleApi(this.requests);
     this.adoptionFees = new AdoptionFeesApi(this.requests);
     this.contracts = new ContractsApi(this.requests);
   }

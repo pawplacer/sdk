@@ -32,7 +32,8 @@ describe("pets.list", () => {
       offset: 24,
     });
 
-    const { path, query } = stub.requests[0];
+    const { path, query, headers } = stub.requests[0];
+    expect(headers["x-api-version"]).toBe("2.1.0");
     expect(path).toBe("/api/pets");
     expect(Object.fromEntries(query)).toEqual({
       limit: "12",
@@ -108,11 +109,13 @@ describe("pets.listAll", () => {
 
 describe("pets.get", () => {
   it("fetches by ID", async () => {
-    stub.handler = () => ({ body: makePet() });
+    stub.handler = () => ({ body: makePet({ weight: "45lbs" }) });
 
     const pet = await stub.client().pets.get(` ${PET_ID} `);
 
     expect(stub.requests[0].path).toBe(`/api/pets/${PET_ID}`);
+    expect(stub.requests[0].headers["x-api-version"]).toBe("2.1.0");
+    expect(pet.weight).toBe("45lbs");
     expect(pet.id).toBe(PET_ID);
   });
 
@@ -142,8 +145,10 @@ describe("pets.create", () => {
     expect(req.method).toBe("POST");
     expect(req.path).toBe("/api/pets");
     expect(req.headers["idempotency-key"]).toMatch(UUID_PATTERN);
+    expect(req.headers["x-api-version"]).toBe("2.1.0");
     expect(req.body).toEqual({
       ...MINIMAL_PET_INPUT,
+      show_public: false,
       name: "Max",
       breed: ["Lab"],
       adoption_fee: "250",
@@ -195,6 +200,12 @@ describe("pets.create", () => {
     await expect(
       stub.client().pets.create({ ...MINIMAL_PET_INPUT, ...fields } as never),
     ).rejects.toThrow(message);
+  });
+
+  it("rejects an unrecognized privacy field instead of dropping it", async () => {
+    const input = { ...MINIMAL_PET_INPUT, showPublic: false };
+    await expect(stub.client().pets.create(input)).rejects.toThrow("Unknown pet fields: showPublic");
+    expect(stub.requests).toHaveLength(0);
   });
 
   it("rejects a non-object payload", async () => {
@@ -350,7 +361,41 @@ describe("pets.update", () => {
   });
 });
 
-describe("pets.getCustomFields", () => {
+describe("pet form fields", () => {
+  it("exposes fields through one form request and keeps the existing method working", async () => {
+    const fields = [{ field_key: "favorite_toy", label: "Favorite toy", field_type: "text", required: false }];
+    stub.handler = () => ({
+      body: { custom_fields: fields, workspace: { name: "Demo Rescue" }, statuses: [], supported_species: ["cat"] },
+      headers: { "cache-control": "private, max-age=60" },
+    });
+    const pets = stub.client().pets;
+
+    expect(await pets.getForm()).toEqual({ fields, workspace: { name: "Demo Rescue" }, statuses: [], supported_species: ["cat"] });
+    expect(await pets.getFields()).toEqual(fields);
+    expect(await pets.getCustomFields()).toEqual(fields);
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it("loads the exact form for a pet identifier on every edit", async () => {
+    const record = { id: PET_ID, species: "cat", updated_at: "2026-11-01T03:04:05.123456+00:00" };
+    stub.handler = () => ({
+      body: { record, custom_fields: [] },
+      headers: { "cache-control": "max-age=60" },
+    });
+    const pets = stub.client().pets;
+
+    expect(await pets.getForm({ petIdentifier: "CAT 04" })).toMatchObject({ record });
+    await pets.getForm({ petIdentifier: "CAT 04" });
+    expect(stub.requests.map((req) => req.query.get("pet"))).toEqual(["CAT 04", "CAT 04"]);
+  });
+
+  it("rejects the default form if the server ignored the pet identifier", async () => {
+    stub.handler = () => ({ body: { custom_fields: [] } });
+    await expect(stub.client().pets.getForm({ petIdentifier: PET_ID })).rejects.toThrow(
+      "did not return the assigned pet form",
+    );
+  });
+
   it("returns the field definitions", async () => {
     stub.handler = () => ({
       body: {
@@ -383,4 +428,22 @@ describe("pets.getCustomFields", () => {
       "custom_fields[0].required must be boolean",
     );
   });
+});
+
+
+it("keeps authorized internal reads separate from regular cached pet reads", async () => {
+  stub.handler = ({ query }) => ({
+    body: makePet(query.get("include_internal") === "true"
+      ? { internal_custom_field_data: { intake_pathway: "Stray" } }
+      : {}),
+    headers: { "cache-control": "max-age=60" },
+  });
+  const api = stub.client().pets;
+
+  await api.get(PET_ID);
+  expect(await api.get(PET_ID, { includeInternal: true })).toMatchObject({
+    internal_custom_field_data: { intake_pathway: "Stray" },
+  });
+  expect(await api.get(PET_ID)).not.toHaveProperty("internal_custom_field_data");
+  expect(stub.requests).toHaveLength(2);
 });

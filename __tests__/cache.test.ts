@@ -60,7 +60,7 @@ describe("CacheManager", () => {
     expect(await cache.resolve("k", fetcher)).toBe("b");
   });
 
-  it("keeps serving the old value when a refresh fails", async () => {
+  it("expires cached responses even when revalidation fails", async () => {
     const cache = new CacheManager({ defaultFreshness: FRESHNESS });
     const fetcher = vi
       .fn()
@@ -70,7 +70,8 @@ describe("CacheManager", () => {
     await cache.resolve("k", fetcher);
     vi.advanceTimersByTime(7000);
 
-    expect(await cache.resolve("k", fetcher)).toBe("a");
+    await expect(cache.resolve("k", fetcher)).rejects.toThrow("down");
+    expect(cache.stats().size).toBe(0);
   });
 
   it("throws fetch errors when there is no value, and on forceRefresh", async () => {
@@ -188,8 +189,8 @@ describe("parseCacheControl", () => {
       { maxAgeMs: 60_000, staleWhileRevalidateMs: 300_000 },
     ],
     ["max-age=0", { maxAgeMs: 0 }],
-    ["no-store", { maxAgeMs: 0, staleWhileRevalidateMs: 0 }],
-    ["No-Cache", { maxAgeMs: 0, staleWhileRevalidateMs: 0 }],
+    ["no-store", { noStore: true }],
+    ["No-Cache", { noStore: true }],
     ["max-age=abc", undefined],
   ])("%s", (header, expected) => {
     expect(parseCacheControl(header)).toEqual(expected);

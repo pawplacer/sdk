@@ -1,4 +1,4 @@
-import { isRecord } from "./internal";
+import { isRecord, parseRetryAfterMs } from "./internal";
 import type { ApiError } from "./types";
 
 function nonEmptyString(value: unknown): string | null {
@@ -51,19 +51,21 @@ export class PawPlacerApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string;
+  readonly retryAfterMs?: number;
   /** The normalized error body. Includes `errors`, `details`, `hint`, and `docs` when present. */
   readonly apiError: ApiError;
 
   constructor(
     apiError: ApiError,
     status: number,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; retryAfterMs?: number },
   ) {
     super(apiError.message, options);
     this.name = "PawPlacerApiError";
     this.status = status;
     this.code = apiError.code;
     this.requestId = apiError.request_id;
+    this.retryAfterMs = options?.retryAfterMs;
     this.apiError = { ...apiError, status };
   }
 
@@ -88,7 +90,10 @@ export class PawPlacerApiError extends Error {
     if (status === 412 && apiError.code === "stale_update") {
       return new PawPlacerStaleUpdateError(apiError, status, { cause });
     }
-    return new PawPlacerApiError(apiError, status, { cause });
+    return new PawPlacerApiError(apiError, status, {
+      cause,
+      retryAfterMs: headers && parseRetryAfterMs(headers),
+    });
   }
 }
 

@@ -21,6 +21,14 @@ export function buildSearchParams(params?: object): URLSearchParams {
   return sp;
 }
 
+export function parseRetryAfterMs(headers: Headers): number | undefined {
+  const value = headers.get("retry-after")?.trim();
+  if (!value) return undefined;
+  const seconds = Number(value);
+  const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
+}
+
 export function requireString(
   value: unknown,
   label: string,

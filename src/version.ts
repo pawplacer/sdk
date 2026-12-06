@@ -1,2 +1,3 @@
-// Kept in sync with package.json by __tests__/version.test.ts.
-export const SDK_VERSION = "2.1.0";
+import { version } from "../package.json";
+
+export const SDK_VERSION = version;

@@ -118,13 +118,40 @@ try {
 
 Pass `updated_at` exactly as the API returned it; the match is to the microsecond. A stale update changes nothing, isn't retried, and clears the SDK's cached copies of pets so the next `pets.get` reads the current version. Any change to the pet moves `updated_at`, including automated ones such as a status change when an adoption completes. Without `expectedUpdatedAt`, updates save as before.
 
-### Custom fields
+### Pet form fields
+
+Field definitions cover the workspace form, including standard fields. Use
+`sync_to_column` for fields stored directly on the pet record.
 
 ```typescript
-const fields = await pawplacer.pets.getCustomFields();
+const form = await pawplacer.pets.getForm();
+const { workspace, supported_species, statuses, fields } = form;
 ```
 
-Returns the account's pet form fields. Use `field_key` as the key in `custom_field_data`. Skip fields with `hidden` or `internal_only` set when showing them to the public.
+The form definition includes the workspace name, supported species, active
+statuses, and field metadata. Use `field_key` as the key in `custom_field_data`. When you only need
+the fields, call `pets.getFields()`. Public forms should omit fields
+marked `hidden` or `internal_only`.
+
+New pets start private. Set `show_public: true` to enable public visibility.
+The SDK uses the 2.1.0 pet create contract, which rejects unknown or inactive
+statuses. The server must support that contract to enforce status validation. Pet responses
+from API 2.1.0 return a display value in `weight`, such as `45lbs` or `small`.
+
+Use `pets.getForm({ petIdentifier })` to edit an existing pet by UUID or
+`custom_id`. It returns the assigned form, record UUID, species, and
+`updated_at`. Use that UUID and timestamp when calling `pets.update()`.
+
+Ordinary pet responses omit internal answers. To read them, use an API key with **Read
+internal pet fields** enabled in **Settings > SDK/API**.
+
+```typescript
+const pet = await pawplacer.pets.get(petId, { includeInternal: true });
+const staffAnswers = pet.internal_custom_field_data;
+```
+
+The SDK fetches internal answers from the API on every request. Keep staff
+answers within your trusted integration.
 
 ## People
 
@@ -162,9 +189,9 @@ Only `type` and `name` are required. On create, `status` can be `pending`, `acti
 
 To accept applications on your own site:
 
-1. Load the form fields with `people.getCustomFields(type)` and the contract with `contracts.get(type)`.
-2. Show both to the applicant, and have them accept the contract.
-3. Call `people.create` with their answers and an `application`.
+1. Load `people.getForm(type)`. Its `application` settings tell you whether the form is enabled, whether it lets applicants choose pets, and how many pets they can choose.
+2. If `terms_required` is true, load `contracts.get(type)`, display the terms, and collect acceptance.
+3. Send the rendered form's `template_id` with `people.create`. PawPlacer returns `409 form_changed` if the default template was replaced. Reload the form before asking the applicant to submit again.
 
 ```typescript
 const applicant = await pawplacer.people.create(
@@ -175,7 +202,8 @@ const applicant = await pawplacer.people.create(
     custom_field_data: { housing_type: "house", has_yard: true },
     application: {
       pet_ids: ["550e8400-e29b-41d4-a716-446655440001"],
-      terms_accepted: true,
+      template_id: renderedForm.application.template_id,
+      ...(renderedForm.application.terms_required && { terms_accepted: accepted }),
     },
   },
   { idempotencyKey: submissionId },
@@ -185,11 +213,11 @@ applicant.status; // "pending"
 applicant.application?.id;
 ```
 
-An application can include 1 to 5 pets. It needs a UUID idempotency key. The SDK generates one if you don't pass it, but generating `submissionId` with `crypto.randomUUID()` when the form loads (and reusing it if the submit is retried) prevents duplicate applications.
+Use the form's `max_pets` limit, capped at five. It needs a UUID idempotency key. The SDK generates one if you don't pass it, but generating `submissionId` with `crypto.randomUUID()` when the form loads (and reusing it if the submit is retried) prevents duplicate applications.
 
 ### Surrenders
 
-A surrender can link pets that already exist, or create new ones:
+Link existing pets when creating a surrender:
 
 ```typescript
 await pawplacer.people.create(
@@ -198,26 +226,18 @@ await pawplacer.people.create(
     name: "Sam Surrender",
     email: "sam@example.com",
     pets: [
-      {
-        create: {
-          name: "Buddy",
-          species: "dog",
-          age_category: "adult",
-          sex: "male",
-          size: "large",
-          status: "intake",
-        },
-        reason: "Moving",
-        urgency: "high",
-      },
-      { pet_id: "existing-pet-uuid", notes: "Already in PawPlacer" },
+      { pet_id: petId, reason: "Moving", urgency: "high" },
     ],
   },
   { idempotencyKey: `surrender:${intakeId}` },
 );
 ```
 
-Pets under `create` are created first with `pets.create`, and then the surrender is created with links to them. These are separate requests. If you pass an idempotency key, each pet gets a key derived from it (`<key>:pet:0`, `<key>:pet:1`, ...), so retrying the whole call won't create the pets twice.
+Use `{ create: petInput }` in place of `{ pet_id: petId }` to create a new
+pet. The surrender, new pets, and links save together. The response's
+`pet_ids` lists the registered pets in submission order. Reuse the same
+idempotency key when retrying. Upgrade PawPlacer before using nested writes
+with SDK 2.2.
 
 ## Adoption fees and contracts
 
@@ -246,7 +266,10 @@ pawplacer.lastResponseMeta.idempotencyReplay; // true if this was a replay
 
 Reusing a key with a different payload returns a 409. Pass `{ idempotencyKey: false }` to send no key; the write is then not retried. Pass `{ retry: false }` to keep the key but turn off retries.
 
-GETs are retried up to `retryLimit` times (default 2).
+GETs and keyed writes are retried up to `retryLimit` times (default 2) within
+`totalTimeout`, which covers attempts and retry waits. If a rate-limit response
+requires a wait beyond the remaining budget, the SDK throws a
+`PawPlacerApiError` with `retryAfterMs`.
 
 ## Sample data
 
@@ -298,7 +321,7 @@ Invalid input, such as a missing required field, throws a plain `Error` before a
 | 404 | Not found |
 | 409 | Idempotency key reused with a different payload, or the application form changed |
 | 412 | The pet changed after the `expectedUpdatedAt` you sent. Thrown as `PawPlacerStaleUpdateError` |
-| 429 | Rate limited. `lastResponseMeta.rateLimit.retryAfter` says how long to wait |
+| 429 | Rate limited. Use `PawPlacerApiError.retryAfterMs` when present to schedule a retry. |
 
 ## Caching
 
@@ -309,7 +332,7 @@ Creates and updates clear the cached lists they affect.
 ```typescript
 const pawplacer = new PawPlacerClient({
   cache: {
-    ttlSeconds: 300, // reuse responses for 5 minutes instead of the API's 60 seconds
+    ttlSeconds: 300, // reuse cacheable responses for 5 minutes instead of 60 seconds
     maxSize: 1000, // max cached responses (default 1000)
   },
 });
@@ -352,15 +375,19 @@ pawplacer.lastResponseMeta.requestId;
 ```typescript
 const pawplacer = new PawPlacerClient({
   apiKey: process.env.PAWPLACER_API_KEY, // default
-  apiUrl: "https://pawplacer.com", // default
-  timeout: 30_000, // ms per attempt
+  apiUrl: "https://www.pawplacer.com", // default
+  timeout: 10_000, // ms per attempt
+  totalTimeout: 30_000, // ms across attempts and retry waits
   retryLimit: 2,
-  retryBackoffLimit: 3000, // max ms between retries
+  retryBackoffLimit: 3000, // max calculated backoff in ms
   debug: false, // log requests and retries with console.debug
   allowBrowser: false, // local testing only; exposes your key
   cache: { enabled: true, ttlSeconds: undefined, maxSize: 1000 },
 });
 ```
+
+When you set `timeout` and omit `totalTimeout`, the SDK uses that timeout for the
+request budget too.
 
 ## API reference
 
@@ -368,15 +395,15 @@ const pawplacer = new PawPlacerClient({
 | ------ | ------- |
 | `pets.list(params?)` | `GET /api/pets` |
 | `pets.listAll(params?)` | `GET /api/pets`, every page |
-| `pets.get(id)` | `GET /api/pets/{id}` |
+| `pets.get(id, options?)` | `GET /api/pets/{id}`, with `include_internal=true` when requested |
 | `pets.create(input, options?)` | `POST /api/pets` |
 | `pets.update(idOrCustomId, input, options?)` | `PATCH /api/pets/{idOrCustomId}` |
-| `pets.getCustomFields()` | `GET /api/pets/custom-fields` |
+| `pets.getForm()` / `pets.getFields()` | `GET /api/pets/custom-fields` |
 | `people.list(params)` | `GET /api/people?type=` |
 | `people.listAll(params)` | `GET /api/people?type=`, every page |
 | `people.get(id, type)` | `GET /api/people/{id}?type=` |
 | `people.create(input, options?)` | `POST /api/people` |
-| `people.getCustomFields(type)` | `GET /api/people/custom-fields?type=` |
+| `people.getForm(type)` / `people.getFields(type)` | `GET /api/people/custom-fields?type=` |
 | `adoptionFees.get()` | `GET /api/adoption-fees` |
 | `contracts.get(type)` | `GET /api/contracts?type=` |
 
@@ -385,12 +412,12 @@ All request and response types are exported, for example `Pet`, `PetCreateInput`
 ## Examples
 
 - [`basic-usage.ts`](./examples/basic-usage.ts): reads, paging, syncing pets from another system, applications, surrenders, and error handling.
-- [`next-app-router.ts`](./examples/next-app-router.ts): a Next.js route handler and server actions.
+- [`next-app-router.ts`](./examples/next-app-router.ts): a server-side helper for a Next.js staff dashboard. Call it after verifying that the viewer belongs to the workspace. For an adopter-facing site, link to the workspace’s public PawPlacer profile.
 - [`react-vite-server-reference.ts`](./examples/react-vite-server-reference.ts) and [`react-vite-client-reference.ts`](./examples/react-vite-client-reference.ts): a backend route that uses the SDK, and the browser code that calls it.
 - [`commonjs-reference.cjs`](./examples/commonjs-reference.cjs): `require` usage.
 
 ## More
 
-- [SDK docs](https://pawplacer.com/docs/integrations/sdk)
-- [Developer API overview](https://pawplacer.com/docs/integrations/developer-api)
-- [OpenAPI spec](https://pawplacer.com/openapi/public-api-v1.yaml)
+- [SDK docs](https://www.pawplacer.com/docs/integrations/sdk)
+- [Developer API overview](https://www.pawplacer.com/docs/integrations/developer-api)
+- [OpenAPI spec](https://www.pawplacer.com/openapi/public-api-v1.yaml)

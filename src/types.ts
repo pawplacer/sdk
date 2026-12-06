@@ -5,10 +5,12 @@
 export interface PawPlacerConfig {
   /** Defaults to `process.env.PAWPLACER_API_KEY`. */
   apiKey?: string;
-  /** Defaults to `https://pawplacer.com`. */
+  /** Defaults to `https://www.pawplacer.com`. */
   apiUrl?: string;
-  /** Per-attempt timeout in milliseconds. Defaults to 30000. */
+  /** Per-attempt timeout in milliseconds. Defaults to 10000. */
   timeout?: number;
+  /** Request budget including retries. Defaults to the configured timeout, or 30000 ms. */
+  totalTimeout?: number;
   /** Retries for GETs, and for writes that carry an idempotency key. Defaults to 2. */
   retryLimit?: number;
   /** Maximum delay between retries in milliseconds. Defaults to 3000. */
@@ -42,7 +44,7 @@ export interface PaginatedResponse<T> {
   hasMore: boolean;
 }
 
-export interface CustomField {
+export interface FormField {
   field_key: string;
   label: string;
   field_type: string;
@@ -50,6 +52,7 @@ export interface CustomField {
   help_text?: string | null;
   placeholder?: string | null;
   options?: unknown;
+  options_by_species?: Record<string, string[]>;
   sync_to_column?: string | null;
   template_id?: string | null;
   section_id?: string | null;
@@ -59,6 +62,8 @@ export interface CustomField {
   hidden?: boolean;
   internal_only?: boolean;
 }
+
+export type CustomField = FormField;
 
 export interface WriteOptions {
   /**
@@ -154,6 +159,7 @@ export type PetTemperament =
 
 /** Pet returned by `pets.list`, `pets.get`, `pets.create`, and `pets.update`. */
 export interface Pet {
+  internal_custom_field_data?: Record<string, unknown>;
   id: string;
   name: string;
   /** Empty string when not set. */
@@ -197,6 +203,7 @@ export interface Pet {
   special_needs: string[];
   tags: string[];
   status_change_notes: string | null;
+  /** Display weight, such as `45lbs`, or a category on API 2.1.0. */
   weight: string | null;
   adopted_by: string | null;
   adopted_on: string | null;
@@ -213,7 +220,7 @@ export interface PetCreateInput {
   age_category: PetAgeCategory;
   sex: PetSex;
   size: PetSize;
-  /** A status name, label, or status UUID. Unknown values fall back to `available` on create. */
+  /** An active workspace status name, label, or UUID. */
   status: PetStatus;
   health?: PetHealthStatus;
   breed?: string[];
@@ -232,7 +239,7 @@ export interface PetCreateInput {
   temperaments?: PetTemperament[];
   image_urls?: string[];
   coat_length?: string;
-  /** Keys come from `pets.getCustomFields()`. On update, keys are merged into the existing data. */
+  /** Keys come from `pets.getFields()`. On update, keys are merged into the existing data. */
   custom_field_data?: Record<string, unknown>;
   /** Your own ID for the pet. `pets.update` accepts it in place of the UUID. */
   custom_id?: string;
@@ -276,8 +283,27 @@ export interface PetListParams {
 
 export type PetListResponse = PaginatedResponse<Pet>;
 
+export interface PetFormStatus {
+  id: string;
+  name: string;
+  label: string;
+  care_state: string;
+}
+
 export interface PetCustomFieldsResponse {
-  custom_fields: CustomField[];
+  custom_fields: FormField[];
+  workspace?: { name: string };
+  statuses?: PetFormStatus[];
+  supported_species?: string[];
+  record?: { id: string; species: string | null; updated_at: string | null };
+}
+
+export interface PetForm {
+  fields: FormField[];
+  workspace?: { name: string };
+  statuses?: PetFormStatus[];
+  supported_species?: string[];
+  record?: { id: string; species: string | null; updated_at: string | null };
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +350,8 @@ export interface Person {
   preferred_roles?: string[];
   /** Volunteers only. */
   languages?: string[];
+  /** Linked pet UUIDs returned when creating a surrender. */
+  pet_ids?: string[];
   /** Present when the person was created with an `application`. */
   application?: PersonApplication;
   created_at: string;
@@ -339,9 +367,9 @@ export interface PersonApplication {
 export interface PersonApplicationCreateInput {
   /** PawPlacer pet UUIDs the applicant selected (1-5, unique). */
   pet_ids: readonly string[];
-  /** Set to true only after you showed the applicant `contracts.get(type).content` and they accepted it. */
-  terms_accepted: true;
-  /** Form template UUID from `people.getCustomFields`. If the form changed since, the API returns 409 `form_changed`. */
+  /** Required when the workspace form requires terms. Set to true after the applicant accepts them. */
+  terms_accepted?: boolean;
+  /** Form template UUID from `people.getForm(type).application`. If the form changed since, the API returns 409 `form_changed`. */
   template_id?: string;
   /** Your own user ID for the applicant. */
   external_user_id?: string;
@@ -354,7 +382,7 @@ export interface PersonCreateInput {
   phone?: string | null;
   address?: string | null;
   status?: PersonCreateStatus;
-  /** Keys come from `people.getCustomFields(type)`. */
+  /** Keys come from `people.getFields(type)`. */
   custom_field_data?: Record<string, unknown>;
   /** Fosters only. Whole number of pets. */
   capacity?: number | null;
@@ -368,14 +396,14 @@ export interface PersonCreateInput {
   languages?: string[];
   /** Adopters and fosters only. Creates a pending person and their application in one request. */
   application?: PersonApplicationCreateInput;
-  /** Surrenders only. Pets to link to the surrender. */
+  /** Surrenders only. Existing or new pets to save with the surrender. */
   pets?: SurrenderPetCreateInput[];
 }
 
 export interface SurrenderPetCreateInput {
   /** UUID of an existing pet to link. Use this or `create`. */
   pet_id?: string | null;
-  /** A new pet for the SDK to create (with `pets.create`) and then link. */
+  /** A new pet to create and link in the same transaction as the surrender. */
   create?: PetCreateInput;
   reason?: string | null;
   urgency?: "low" | "normal" | "high" | "urgent";
@@ -399,9 +427,24 @@ export interface PersonListResponse extends PaginatedResponse<Person> {
   type: PersonType;
 }
 
+export interface ApplicationFormSettings {
+  template_id: string;
+  terms_required: boolean;
+  max_pets: number;
+  pet_selection_enabled: boolean;
+  enabled: boolean;
+}
+
+export interface PersonForm {
+  type: PersonType;
+  fields: FormField[];
+  application?: ApplicationFormSettings;
+}
+
 export interface PersonCustomFieldsResponse {
   type: PersonType;
-  custom_fields: CustomField[];
+  custom_fields: FormField[];
+  application?: ApplicationFormSettings;
 }
 
 // ---------------------------------------------------------------------------

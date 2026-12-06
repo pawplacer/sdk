@@ -2,6 +2,7 @@ import {
   assignDefined,
   buildSearchParams,
   isRecord,
+  optionalBoolean,
   optionalNumber,
   optionalRecord,
   optionalString,
@@ -11,11 +12,12 @@ import {
 } from "../internal";
 import type { RequestManager } from "../request-manager";
 import {
-  type CustomField,
+  type FormField,
   PERSON_TYPES,
   type Person,
   type PersonApplicationCreateInput,
   type PersonCreateInput,
+  type PersonForm,
   type PersonListParams,
   type PersonListResponse,
   type PersonType,
@@ -27,7 +29,7 @@ import {
   validatePersonCustomFieldsResponse,
   validatePersonListResponse,
 } from "../validation";
-import type { PetsApi } from "./pets";
+import { preparePetCreate } from "./pets";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,7 +57,7 @@ function normalizeApplication(
     );
   }
   const petIds = Array.isArray(application.pet_ids)
-    ? application.pet_ids.map((id) => (typeof id === "string" ? id.trim() : ""))
+    ? application.pet_ids.map((id) => (typeof id === "string" ? id.trim().toLowerCase() : ""))
     : null;
   if (!petIds || petIds.some((id) => !UUID_PATTERN.test(id))) {
     throw new Error("Person application pet_ids must be an array of UUIDs");
@@ -71,9 +73,6 @@ function normalizeApplication(
   if (new Set(petIds).size !== petIds.length) {
     throw new Error("Person application pet_ids must be unique");
   }
-  if (application.terms_accepted !== true) {
-    throw new Error("Person application terms_accepted must be true");
-  }
   // The API stores applications under a UUID idempotency key.
   const key = options?.idempotencyKey;
   if (key === false) {
@@ -82,11 +81,9 @@ function normalizeApplication(
   if (typeof key === "string" && !UUID_PATTERN.test(key)) {
     throw new Error("Person application idempotencyKey must be a UUID");
   }
-  const result: Record<string, unknown> = {
-    pet_ids: petIds,
-    terms_accepted: true,
-  };
+  const result: Record<string, unknown> = { pet_ids: petIds };
   assignDefined(result, {
+    terms_accepted: optionalBoolean(application.terms_accepted, "Person application", "terms_accepted"),
     template_id: optionalString(
       application.template_id,
       "Person application",
@@ -123,45 +120,12 @@ function normalizeSurrenderPet(
   if (link.pet_id && item.create != null) {
     throw new Error(`${label} cannot include both pet_id and create`);
   }
+  if (item.create != null) link.create = preparePetCreate(item.create);
   return link;
 }
 
-/**
- * Validates every surrender pet link first, then creates any new pets, so a
- * bad entry fails before anything is written.
- */
-async function resolveSurrenderPets(
-  pets: SurrenderPetCreateInput[],
-  petsApi: Pick<PetsApi, "create"> | undefined,
-  options: WriteOptions | undefined,
-): Promise<Record<string, unknown>[]> {
-  if (!Array.isArray(pets) || pets.length === 0) {
-    throw new Error("Surrender pets must be a non-empty array");
-  }
-  const links = pets.map(normalizeSurrenderPet);
-  if (pets.some((item) => item.create != null) && !petsApi) {
-    throw new Error("Creating surrender pets requires a PetsApi instance");
-  }
-  for (const [index, item] of pets.entries()) {
-    if (item.create == null || !petsApi) continue;
-    const pet = await petsApi.create(item.create, {
-      ...options,
-      // Derive a per-pet key so replaying the surrender replays each pet create.
-      idempotencyKey:
-        typeof options?.idempotencyKey === "string"
-          ? `${options.idempotencyKey}:pet:${index}`
-          : options?.idempotencyKey,
-    });
-    links[index].pet_id = pet.id;
-  }
-  return links;
-}
-
 export class PeopleApi {
-  constructor(
-    private requests: RequestManager,
-    private petsApi?: Pick<PetsApi, "create">,
-  ) {}
+  constructor(private requests: RequestManager) {}
 
   /** List adopters, fosters, surrenders, or volunteers. `type` is required. */
   async list(params: PersonListParams): Promise<PersonListResponse> {
@@ -212,7 +176,7 @@ export class PeopleApi {
    * key by default so retries are safe.
    *
    * - `application` (adopter/foster) submits a pending application for 1-5 pets.
-   * - `pets` (surrender) links existing pets or creates new ones first.
+   * - `pets` (surrender) links existing pets or creates new ones in the same transaction.
    */
   async create(
     data: PersonCreateInput,
@@ -233,6 +197,9 @@ export class PeopleApi {
       );
     }
 
+    if (data.pets != null && (!Array.isArray(data.pets) || data.pets.length === 0)) {
+      throw new Error("Surrender pets must be a non-empty array");
+    }
     const json: Record<string, unknown> = {
       type: data.type,
       name: requireString(data.name, "Person", "name"),
@@ -260,31 +227,39 @@ export class PeopleApi {
         data.application != null
           ? normalizeApplication(data.application, data.type, options)
           : undefined,
-      pets:
-        data.pets != null
-          ? await resolveSurrenderPets(data.pets, this.petsApi, options)
-          : undefined,
+      pets: data.pets?.map(normalizeSurrenderPet),
     });
 
     const person = validatePerson(
       await this.requests.post("api/people", {
         json,
-        // `type` is also sent as a query param for routing.
-        searchParams: new URLSearchParams({ type: data.type }),
         ...options,
       }),
     );
     this.requests.invalidate("people:list:");
+    if (data.pets?.some((item) => item.create != null)) {
+      this.requests.invalidate("pets:list:");
+    }
     return person;
   }
 
-  /** Fetch the custom field definitions for a person type's forms. */
-  async getCustomFields(type: PersonType): Promise<CustomField[]> {
+  async getFields(type: PersonType): Promise<FormField[]> {
+    return (await this.getForm(type)).fields;
+  }
+
+  async getForm(type: PersonType, options?: { forceRefresh?: boolean }): Promise<PersonForm> {
     assertPersonType(type);
     const response = await this.requests.get("api/people/custom-fields", {
       searchParams: new URLSearchParams({ type }),
       cacheKey: `people:custom-fields:${type}`,
+      forceRefresh: options?.forceRefresh,
     });
-    return validatePersonCustomFieldsResponse(response).custom_fields;
+    const { custom_fields: fields, ...form } = validatePersonCustomFieldsResponse(response);
+    return { fields, ...form };
+  }
+
+  /** @deprecated Use getFields(). */
+  async getCustomFields(type: PersonType): Promise<FormField[]> {
+    return this.getFields(type);
   }
 }

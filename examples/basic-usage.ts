@@ -5,7 +5,6 @@ import {
   PawPlacerApiError,
   PawPlacerClient,
   type Pet,
-  type PersonCreateInput,
   type PetCreateInput,
 } from "pawplacer-sdk";
 
@@ -39,16 +38,19 @@ export async function exportAllAvailablePets(client: PawPlacerClient) {
 export async function loadPetProfile(client: PawPlacerClient, petId: string) {
   const [pet, fields] = await Promise.all([
     client.pets.get(petId),
-    client.pets.getCustomFields(),
+    client.pets.getFields(),
   ]);
 
+  const record: Record<string, unknown> = { ...pet };
   return {
     pet,
-    customFields: fields
+    fields: fields
       .filter((field) => !field.hidden && !field.internal_only)
       .map((field) => ({
         label: field.label,
-        value: pet.custom_field_data[field.field_key],
+        value: field.sync_to_column
+          ? record[field.sync_to_column]
+          : pet.custom_field_data[field.field_key],
       })),
   };
 }
@@ -67,18 +69,20 @@ export async function listActivePeople(client: PawPlacerClient) {
   };
 }
 
-// Everything an adoption form needs: the questions, the contract to accept,
-// and the fee rules.
 export async function loadAdoptionFormData(client: PawPlacerClient) {
-  const [fields, contract, fees] = await Promise.all([
-    client.people.getCustomFields("adopter"),
-    client.contracts.get("adopter"),
+  const [form, fees] = await Promise.all([
+    client.people.getForm("adopter"),
     client.adoptionFees.get(),
   ]);
-
+  const application = form.application;
+  if (!application?.enabled || !application.pet_selection_enabled) {
+    throw new Error("This workspace does not accept applications for selected pets.");
+  }
+  const contract = application.terms_required ? await client.contracts.get("adopter") : null;
   return {
-    fields: fields.filter((field) => !field.hidden && !field.internal_only),
-    contractMarkdown: contract.content,
+    fields: form.fields.filter((field) => !field.hidden && !field.internal_only),
+    application,
+    contractMarkdown: contract?.content ?? null,
     fees,
   };
 }
@@ -89,14 +93,14 @@ export async function submitAdoptionApplication(
     /** UUID generated once per form submission and reused on retries. */
     submissionId: string;
     petId: string;
+    templateId: string;
+    termsAccepted?: boolean;
     name: string;
     email: string;
     phone?: string;
     answers: Record<string, unknown>;
   },
 ) {
-  // Only call this after the applicant has seen and accepted the contract
-  // from loadAdoptionFormData().
   return client.people.create(
     {
       type: "adopter",
@@ -104,7 +108,11 @@ export async function submitAdoptionApplication(
       email: input.email,
       phone: input.phone,
       custom_field_data: input.answers,
-      application: { pet_ids: [input.petId], terms_accepted: true },
+      application: {
+        pet_ids: [input.petId],
+        template_id: input.templateId,
+        terms_accepted: input.termsAccepted,
+      },
     },
     { idempotencyKey: input.submissionId },
   );
@@ -150,35 +158,20 @@ export async function updatePetFromYourSystem(
   });
 }
 
-export const exampleSurrender = {
-  type: "surrender",
-  name: "Sam Surrender",
-  email: "sam@example.com",
-  custom_field_data: { reason_for_surrender: "Moving" },
-  pets: [
-    {
-      create: {
-        name: "Buddy",
-        species: "dog",
-        age_category: "adult",
-        sex: "male",
-        size: "large",
-        status: "intake",
-        breed: ["Lab Mix"],
-      },
-      reason: "Moving",
-      urgency: "high",
-    },
-  ],
-} satisfies PersonCreateInput;
-
 export async function createSurrenderIntake(
   client: PawPlacerClient,
   intakeId: string,
+  petId: string,
 ) {
-  return client.people.create(exampleSurrender, {
-    idempotencyKey: `surrender-intake:${intakeId}`,
-  });
+  return client.people.create(
+    {
+      type: "surrender",
+      name: "Sam Surrender",
+      email: "sam@example.com",
+      pets: [{ pet_id: petId, reason: "Moving", urgency: "high" }],
+    },
+    { idempotencyKey: `surrender:${intakeId}` },
+  );
 }
 
 export function describeError(error: unknown): string {

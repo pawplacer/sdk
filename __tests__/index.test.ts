@@ -8,6 +8,7 @@ describe("package entrypoint", () => {
   it("exports only the client, error classes, and constants at runtime", () => {
     expect(Object.keys(sdk).sort()).toEqual([
       "CONTRACT_TYPES",
+      "DEFAULT_API_URL",
       "PERSON_TYPES",
       "PawPlacerApiError",
       "PawPlacerClient",
