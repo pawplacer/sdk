@@ -7,14 +7,25 @@ import * as sdk from "../src";
 describe("package entrypoint", () => {
   it("exports only the client, error classes, and constants at runtime", () => {
     expect(Object.keys(sdk).sort()).toEqual([
-      "CONTRACT_TYPES",
+      "API_VERSION",
       "DEFAULT_API_URL",
+      "PERSON_CREATE_STATUSES",
+      "PERSON_STATUSES",
       "PERSON_TYPES",
+      "PET_AGE_CATEGORIES",
+      "PET_COMPATIBILITIES",
+      "PET_HEALTH_STATUSES",
+      "PET_SEXES",
+      "PET_SIZES",
+      "PET_SPECIES",
+      "PET_TEMPERAMENTS",
       "PawPlacerApiError",
       "PawPlacerClient",
       "PawPlacerResponseValidationError",
       "PawPlacerStaleUpdateError",
       "SDK_VERSION",
+      "SURRENDER_URGENCIES",
+      "preparePetCreate",
     ]);
   });
 

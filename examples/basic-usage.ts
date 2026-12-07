@@ -36,9 +36,9 @@ export async function exportAllAvailablePets(client: PawPlacerClient) {
 }
 
 export async function loadPetProfile(client: PawPlacerClient, petId: string) {
-  const [pet, fields] = await Promise.all([
+  const [pet, { fields }] = await Promise.all([
     client.pets.get(petId),
-    client.pets.getFields(),
+    client.pets.getForm(),
   ]);
 
   const record: Record<string, unknown> = { ...pet };

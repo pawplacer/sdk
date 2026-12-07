@@ -7,15 +7,14 @@ import {
   optionalString,
   optionalStringArray,
   requireId,
-  requireString,
 } from "../internal";
 import { PawPlacerResponseValidationError, PawPlacerStaleUpdateError } from "../errors";
 import type { RequestManager } from "../request-manager";
 import type {
-  FormField,
   Pet,
   PetCreateInput,
   PetForm,
+  PetFormRecord,
   PetListParams,
   PetListResponse,
   PetUpdateInput,
@@ -24,18 +23,20 @@ import type {
 } from "../types";
 import {
   validatePet,
-  validatePetCustomFieldsResponse,
+  validatePetForm,
   validatePetListResponse,
 } from "../validation";
 
-const REQUIRED_FIELDS: ReadonlyArray<[keyof PetCreateInput, string?]> = [
-  ["name"],
-  ["species", "e.g. dog, cat, or rabbit"],
-  ["age_category", "youngest, young, adult, or senior"],
-  ["sex", "male, female, or unknown"],
-  ["size", "xSmall, small, medium, large, or xLarge"],
-  ["status"],
-];
+const REQUIRED_FIELDS = [
+  "name",
+  "species",
+  "age_category",
+  "sex",
+  "size",
+  "status",
+] as const satisfies ReadonlyArray<keyof PetCreateInput>;
+
+const CACHED_PET_READS = /^pets:(get|list):/;
 
 const STRING_FIELDS = [
   "health",
@@ -102,11 +103,12 @@ function normalizePetPayload(
   }
   const payload: Record<string, unknown> = {};
 
-  for (const [field, hint] of REQUIRED_FIELDS) {
-    payload[field] =
-      mode === "create"
-        ? requireString(data[field], "Pet", field, hint)
-        : optionalString(data[field], "Pet", field);
+  for (const field of REQUIRED_FIELDS) {
+    payload[field] = optionalString(data[field], "Pet", field);
+  }
+  const missing = REQUIRED_FIELDS.filter((field) => payload[field] === undefined);
+  if (mode === "create" && missing.length) {
+    throw new Error(`Pet is missing required fields: ${missing.join(", ")}`);
   }
   for (const field of STRING_FIELDS) {
     payload[field] = textField(data[field], field, mode);
@@ -135,13 +137,11 @@ function normalizePetPayload(
   return result;
 }
 
-export function preparePetCreate(data: unknown): Record<string, unknown> {
-  const payload = normalizePetPayload(data, "create");
+export function preparePetCreate(input: PetCreateInput): PetCreateInput {
+  const payload = normalizePetPayload(input, "create");
   payload.show_public ??= false;
-  return payload;
+  return payload as unknown as PetCreateInput;
 }
-
-const PET_API_HEADERS = { "X-Api-Version": "2.1.0" };
 
 export class PetsApi {
   constructor(private requests: RequestManager) {}
@@ -152,7 +152,6 @@ export class PetsApi {
     const response = await this.requests.get("api/pets", {
       searchParams,
       cacheKey: `pets:list:${searchParams}`,
-      headers: PET_API_HEADERS,
     });
     const { pets, ...page } = validatePetListResponse(response);
     return { data: pets, ...page };
@@ -177,17 +176,19 @@ export class PetsApi {
     }
   }
 
-  /** Fetch a single pet by PawPlacer pet UUID. */
-  async get(id: string, options?: { forceRefresh?: boolean; includeInternal?: boolean }): Promise<Pet> {
-    const petId = requireId(id, "Pet");
+  /** Fetch a single pet by PawPlacer pet UUID or `custom_id`. */
+  async get(
+    idOrCustomId: string,
+    options?: { forceRefresh?: boolean; includeInternal?: boolean },
+  ): Promise<Pet> {
+    const identifier = requireId(idOrCustomId, "Pet");
     const internal = options?.includeInternal === true;
     const response = await this.requests.get(
-      `api/pets/${encodeURIComponent(petId)}`,
+      `api/pets/${encodeURIComponent(identifier)}`,
       {
-        cacheKey: `pets:get:${petId}`,
+        cacheKey: `pets:get:${identifier}`,
         cache: internal ? false : undefined,
         forceRefresh: options?.forceRefresh,
-        headers: PET_API_HEADERS,
         searchParams: internal ? new URLSearchParams({ include_internal: "true" }) : undefined,
       },
     );
@@ -196,13 +197,8 @@ export class PetsApi {
 
   /** Create a pet. Sends an idempotency key by default so retries are safe. */
   async create(data: PetCreateInput, options?: WriteOptions): Promise<Pet> {
-    const json = preparePetCreate(data);
     const pet = validatePet(
-      await this.requests.post("api/pets", {
-        json,
-        ...options,
-        headers: PET_API_HEADERS,
-      }),
+      await this.requests.post("api/pets", { json: preparePetCreate(data), ...options }),
     );
     this.requests.invalidate("pets:list:");
     return pet;
@@ -233,52 +229,36 @@ export class PetsApi {
         .patch(`api/pets/${encodeURIComponent(identifier)}`, {
           json,
           ...writeOptions,
-          headers: {
-            ...PET_API_HEADERS,
-            ...(expected ? { "X-Expected-Updated-At": expected } : {}),
-          },
+          ...(expected ? { headers: { "X-Expected-Updated-At": expected } } : {}),
         })
         .catch((error: unknown) => {
           if (error instanceof PawPlacerStaleUpdateError) {
-            this.requests.invalidate("pets:get:");
-            this.requests.invalidate("pets:list:");
+            this.requests.invalidate(CACHED_PET_READS);
           }
           throw error;
         }),
     );
-    this.requests.invalidate("pets:list:");
-    this.requests.invalidate(`pets:get:${pet.id}`);
+    this.requests.invalidate(CACHED_PET_READS);
     return pet;
   }
 
-  async getFields(): Promise<FormField[]> {
-    return (await this.getForm()).fields;
-  }
-
-  /** @deprecated Use getFields(). */
-  async getCustomFields(): Promise<FormField[]> {
-    return this.getFields();
-  }
-
   /** Fetch the default form or the assigned form for a pet UUID or custom_id. */
-  async getForm(options?: { forceRefresh?: boolean; petIdentifier?: string }): Promise<PetForm> {
-    const identifier = options?.petIdentifier === undefined
-      ? undefined
-      : requireId(options.petIdentifier, "Pet");
-    const response = await this.requests.get("api/pets/custom-fields", {
-      cacheKey: identifier ? `pets:custom-fields:${identifier}` : "pets:custom-fields",
-      searchParams: identifier ? new URLSearchParams({ pet: identifier }) : undefined,
-      forceRefresh: options?.forceRefresh,
-      cache: identifier ? false : undefined,
-    });
-    const { custom_fields: fields, ...context } =
-      validatePetCustomFieldsResponse(response);
-    if (identifier && !context.record) {
-      throw new PawPlacerResponseValidationError(
-        "This server did not return the assigned pet form. Upgrade the PawPlacer API before editing interactively.",
-        response,
+  async getForm(): Promise<PetForm>;
+  async getForm(idOrCustomId: string): Promise<PetForm & { record: PetFormRecord }>;
+  async getForm(idOrCustomId?: string): Promise<PetForm> {
+    if (idOrCustomId === undefined) {
+      return validatePetForm(
+        await this.requests.get("api/pets/custom-fields", { cacheKey: "pets:form" }),
       );
     }
-    return { fields, ...context };
+    const response = await this.requests.get("api/pets/custom-fields", {
+      cache: false,
+      searchParams: new URLSearchParams({ pet: requireId(idOrCustomId, "Pet") }),
+    });
+    const form = validatePetForm(response);
+    if (!form.record) {
+      throw new PawPlacerResponseValidationError("pet form response.record must be an object", response);
+    }
+    return form;
   }
 }

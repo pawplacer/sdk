@@ -237,10 +237,6 @@ describe("people.create", () => {
       [{ pet_ids: ["not-a-uuid"] }, "pet_ids must be an array of UUIDs"],
       [{ pet_ids: [] }, "at least one pet_id"],
       [{ pet_ids: [PET_ID, PET_ID] }, "pet_ids must be unique"],
-      [
-        { pet_ids: Array.from({ length: 6 }, (_, i) => PET_ID.replace(/1$/, String(i))) },
-        "more than 5 pet_ids",
-      ],
       [{ terms_accepted: "yes" }, "terms_accepted must be a boolean"],
     ])("rejects application %o", async (overrides, message) => {
       await expect(
@@ -251,6 +247,20 @@ describe("people.create", () => {
         }),
       ).rejects.toThrow(message);
       expect(stub.requests).toHaveLength(0);
+    });
+
+    it("leaves the pet limit to the form, so six pets reach the API", async () => {
+      stub.handler = () => ({ status: 400, body: { error: "Too many pets selected", code: "validation_failed" } });
+      const petIds = Array.from({ length: 6 }, (_, i) => PET_ID.replace(/1$/, String(i)));
+
+      await expect(
+        stub.client().people.create({
+          type: "adopter",
+          name: "Jane",
+          application: { pet_ids: petIds },
+        }),
+      ).rejects.toMatchObject({ status: 400, code: "validation_failed" });
+      expect(stub.requests[0].body).toMatchObject({ application: { pet_ids: petIds } });
     });
 
     it.each([undefined, false])("leaves terms acceptance to the form when the input is %s", async (terms) => {
@@ -357,7 +367,7 @@ describe("people.create", () => {
   });
 });
 
-describe("people.getFields", () => {
+describe("people.getForm", () => {
   it("returns the application's form settings alongside its fields", async () => {
     const application = {
       template_id: PET_ID,
@@ -372,6 +382,20 @@ describe("people.getFields", () => {
     });
   });
 
+  it("refetches a person form after invalidateCache(\"people:form:<type>\")", async () => {
+    stub.handler = () => ({
+      body: { type: "foster", custom_fields: [] },
+      headers: { "cache-control": "max-age=60" },
+    });
+    const client = stub.client();
+
+    await client.people.getForm("foster");
+    client.invalidateCache("people:form:foster");
+    await client.people.getForm("foster");
+
+    expect(stub.requests).toHaveLength(2);
+  });
+
   it("fetches fields for a type", async () => {
     stub.handler = () => ({
       body: {
@@ -382,9 +406,7 @@ describe("people.getFields", () => {
       },
     });
 
-    const people = stub.client().people;
-    const fields = await people.getFields("volunteer");
-    expect(await people.getCustomFields("volunteer")).toEqual(fields);
+    const { fields } = await stub.client().people.getForm("volunteer");
 
     expect(stub.requests[0].path).toBe("/api/people/custom-fields");
     expect(stub.requests[0].query.get("type")).toBe("volunteer");

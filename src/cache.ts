@@ -1,3 +1,5 @@
+import { isTransientError } from "./errors";
+
 /** How long a response stays fresh, then how much longer it may be served stale. */
 export interface Freshness {
   /** Serve from cache without a request for this long. */
@@ -98,7 +100,7 @@ export class CacheManager {
     }
 
     this.metrics.misses += 1;
-    const target = entry && !entry.pending ? entry : this.createPlaceholder<T>(key);
+    const target = entry && !entry.pending ? entry : this.createEntry<T>(key, entry);
     return this.refresh(key, target, fetcher);
   }
 
@@ -123,12 +125,13 @@ export class CacheManager {
     return { ...this.metrics, size: this.store.size, maxSize: this.maxSize };
   }
 
-  private createPlaceholder<T>(key: string): CacheEntry<T> {
+  private createEntry<T>(key: string, previous?: CacheEntry<T>): CacheEntry<T> {
     const entry: CacheEntry<T> = {
-      hasValue: false,
-      value: undefined,
-      freshUntil: 0,
-      staleUntil: 0,
+      hasValue: previous?.hasValue ?? false,
+      value: previous?.value,
+      etag: previous?.etag,
+      freshUntil: previous?.freshUntil ?? 0,
+      staleUntil: previous?.staleUntil ?? 0,
     };
     this.store.set(key, entry);
     return entry;
@@ -167,7 +170,7 @@ export class CacheManager {
         return entry.value as T;
       })
       .catch((error: unknown) => {
-        if (this.store.get(key) === entry) {
+        if (this.store.get(key) === entry && !(entry.hasValue && isTransientError(error))) {
           this.store.delete(key);
         }
         throw error;

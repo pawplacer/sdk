@@ -171,3 +171,13 @@ export const MINIMAL_PET_INPUT = {
   size: "medium",
   status: "available",
 } as const;
+
+export function makePetFormBody(overrides: Record<string, unknown> = {}) {
+  return {
+    custom_fields: [],
+    workspace: { name: "Demo Rescue" },
+    statuses: [{ id: "status-1", name: "available", label: "Available", care_state: "in_care" }],
+    supported_species: ["cat", "dog"],
+    ...overrides,
+  };
+}

@@ -1,8 +1,12 @@
 import {
+  API_VERSION,
   PawPlacerApiError,
   PawPlacerClient,
   PawPlacerStaleUpdateError,
+  PET_SPECIES,
   type Pet,
+  type PetSpecies,
+  preparePetCreate,
   type PetUpdateOptions,
   type PetsApi,
   type WriteOptions,
@@ -25,3 +29,21 @@ void updateOptions;
 void staleUpdatedAt;
 void isApiError;
 void firstPet;
+
+const species: readonly PetSpecies[] = PET_SPECIES;
+const version: "2.1.0" = API_VERSION;
+const body = preparePetCreate({
+  name: "Max",
+  species: "dog",
+  age_category: "young",
+  sex: "male",
+  size: "medium",
+  status: "available",
+});
+const assignedFormUpdatedAt = async () =>
+  (await pets.getForm("DOG-1")).record.updated_at;
+
+void species;
+void version;
+void body;
+void assignedFormUpdatedAt;

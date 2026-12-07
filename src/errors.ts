@@ -121,3 +121,12 @@ export class PawPlacerResponseValidationError extends Error {
     this.payload = payload;
   }
 }
+
+export function isTransientError(error: unknown): boolean {
+  return (
+    !(error instanceof PawPlacerApiError) ||
+    error.status === 408 ||
+    error.status === 429 ||
+    error.status >= 500
+  );
+}

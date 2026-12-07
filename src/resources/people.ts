@@ -12,7 +12,6 @@ import {
 } from "../internal";
 import type { RequestManager } from "../request-manager";
 import {
-  type FormField,
   PERSON_TYPES,
   type Person,
   type PersonApplicationCreateInput,
@@ -21,19 +20,19 @@ import {
   type PersonListParams,
   type PersonListResponse,
   type PersonType,
+  type PetCreateInput,
   type SurrenderPetCreateInput,
   type WriteOptions,
 } from "../types";
 import {
   validatePerson,
-  validatePersonCustomFieldsResponse,
+  validatePersonForm,
   validatePersonListResponse,
 } from "../validation";
 import { preparePetCreate } from "./pets";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_APPLICATION_PETS = 5;
 
 function assertPersonType(type: unknown): asserts type is PersonType {
   if (!PERSON_TYPES.includes(type as PersonType)) {
@@ -64,11 +63,6 @@ function normalizeApplication(
   }
   if (petIds.length === 0) {
     throw new Error("Person application must include at least one pet_id");
-  }
-  if (petIds.length > MAX_APPLICATION_PETS) {
-    throw new Error(
-      `Person application cannot include more than ${MAX_APPLICATION_PETS} pet_ids`,
-    );
   }
   if (new Set(petIds).size !== petIds.length) {
     throw new Error("Person application pet_ids must be unique");
@@ -120,7 +114,7 @@ function normalizeSurrenderPet(
   if (link.pet_id && item.create != null) {
     throw new Error(`${label} cannot include both pet_id and create`);
   }
-  if (item.create != null) link.create = preparePetCreate(item.create);
+  if (item.create != null) link.create = preparePetCreate(item.create as PetCreateInput);
   return link;
 }
 
@@ -243,23 +237,12 @@ export class PeopleApi {
     return person;
   }
 
-  async getFields(type: PersonType): Promise<FormField[]> {
-    return (await this.getForm(type)).fields;
-  }
-
-  async getForm(type: PersonType, options?: { forceRefresh?: boolean }): Promise<PersonForm> {
+  async getForm(type: PersonType): Promise<PersonForm> {
     assertPersonType(type);
     const response = await this.requests.get("api/people/custom-fields", {
       searchParams: new URLSearchParams({ type }),
-      cacheKey: `people:custom-fields:${type}`,
-      forceRefresh: options?.forceRefresh,
+      cacheKey: `people:form:${type}`,
     });
-    const { custom_fields: fields, ...form } = validatePersonCustomFieldsResponse(response);
-    return { fields, ...form };
-  }
-
-  /** @deprecated Use getFields(). */
-  async getCustomFields(type: PersonType): Promise<FormField[]> {
-    return this.getFields(type);
+    return validatePersonForm(response);
   }
 }

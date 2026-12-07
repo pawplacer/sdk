@@ -6,7 +6,6 @@ import { parseRetryAfterMs } from "./internal";
 import type { ApiResponseMeta, RateLimitInfo } from "./types";
 
 export interface GetOptions {
-  headers?: Record<string, string>;
   searchParams?: URLSearchParams;
   /** Cache key; defaults to the path plus query string. */
   cacheKey?: string;
@@ -17,11 +16,8 @@ export interface GetOptions {
 
 export interface WriteOptions {
   json: unknown;
-  searchParams?: URLSearchParams;
   /** `false` sends no key. Defaults to a random UUID. */
   idempotencyKey?: string | false;
-  /** Retry on 5xx/429/timeouts. Defaults to true when an idempotency key is sent. */
-  retry?: boolean;
   headers?: Record<string, string>;
 }
 
@@ -120,9 +116,9 @@ export class RequestManager {
   }
 
   async get<T>(path: string, options: GetOptions = {}): Promise<T> {
-    const { searchParams, forceRefresh, headers } = options;
+    const { searchParams, forceRefresh } = options;
     if (!this.cache || options.cache === false) {
-      const result = await this.fetchJson<T>(path, { searchParams, ...(headers ? { headers } : {}) });
+      const result = await this.fetchJson<T>(path, { searchParams });
       return (result as { value: T }).value;
     }
     const query = searchParams?.toString();
@@ -134,7 +130,7 @@ export class RequestManager {
           searchParams,
           // Omit `headers` entirely when unused: ky treats `headers: undefined` as
           // "drop the instance headers", which would remove the API key.
-          ...(etag ? { headers: { ...headers, "If-None-Match": etag } } : headers ? { headers } : {}),
+          ...(etag ? { headers: { "If-None-Match": etag } } : {}),
         }),
       { forceRefresh },
     );
@@ -159,25 +155,23 @@ export class RequestManager {
   private async write<T>(
     method: "post" | "patch",
     path: string,
-    { json, searchParams, idempotencyKey, retry, headers }: WriteOptions,
+    { json, idempotencyKey, headers }: WriteOptions,
   ): Promise<T> {
     const key =
       idempotencyKey === false
         ? undefined
         : (idempotencyKey?.trim() || globalThis.crypto.randomUUID());
-    const shouldRetry = key !== undefined && retry !== false;
     const requestHeaders = {
       ...headers,
       ...(key ? { "Idempotency-Key": key } : {}),
     };
     const response = await this.send(method, path, {
       json,
-      searchParams,
       ...(Object.keys(requestHeaders).length > 0
         ? { headers: requestHeaders }
         : {}),
       // GET is the only method retried by default; writes opt in per request.
-      ...(shouldRetry ? { retry: { methods: [method] } } : {}),
+      ...(key ? { retry: { methods: [method] } } : {}),
     });
     return (await response.json()) as T;
   }

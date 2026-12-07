@@ -56,9 +56,10 @@ A pet's `status` comes back as its display label, such as `"Available"` or `"Med
 
 ```typescript
 const pet = await pawplacer.pets.get("550e8400-e29b-41d4-a716-446655440001");
+const sameShelterPet = await pawplacer.pets.get("DOG-2026-001");
 ```
 
-`get` takes the PawPlacer pet UUID.
+`get` takes the PawPlacer pet UUID or the `custom_id` you assigned.
 
 ### Create
 
@@ -75,7 +76,9 @@ const pet = await pawplacer.pets.create({
 
 Those six fields are required. Everything else is optional: `health`, `breed`, `color`, `description`, `adoption_fee`, `good_with`, `temperaments`, `image_urls`, `custom_id`, `custom_field_data`, and so on. See `PetCreateInput` for the full list.
 
-If `status` doesn't match one of the account's statuses, the pet is created as `available`.
+`status` must be one of the workspace's active statuses, by name, label, or UUID; `pets.getForm()` lists them. New pets start private: set `show_public: true` to list them publicly.
+
+`preparePetCreate(input)` returns the exact body `create` would send, with required fields checked and values trimmed, without making a request. Use it to preview or log a pet before saving it.
 
 ### Update
 
@@ -118,29 +121,24 @@ try {
 
 Pass `updated_at` exactly as the API returned it; the match is to the microsecond. A stale update changes nothing, isn't retried, and clears the SDK's cached copies of pets so the next `pets.get` reads the current version. Any change to the pet moves `updated_at`, including automated ones such as a status change when an adoption completes. Without `expectedUpdatedAt`, updates save as before.
 
-### Pet form fields
-
-Field definitions cover the workspace form, including standard fields. Use
-`sync_to_column` for fields stored directly on the pet record.
+### Pet form
 
 ```typescript
-const form = await pawplacer.pets.getForm();
-const { workspace, supported_species, statuses, fields } = form;
+const { workspace, statuses, supported_species, fields } = await pawplacer.pets.getForm();
 ```
 
-The form definition includes the workspace name, supported species, active
-statuses, and field metadata. Use `field_key` as the key in `custom_field_data`. When you only need
-the fields, call `pets.getFields()`. Public forms should omit fields
-marked `hidden` or `internal_only`.
+The form has the workspace name, its active statuses, the species it supports, and every field on its pet form, including standard fields. A field with `sync_to_column` is stored on the pet itself; for any other field, use its `field_key` as the key in `custom_field_data`. Public forms should leave out fields marked `hidden` or `internal_only`.
 
-New pets start private. Set `show_public: true` to enable public visibility.
-The SDK uses the 2.1.0 pet create contract, which rejects unknown or inactive
-statuses. The server must support that contract to enforce status validation. Pet responses
-from API 2.1.0 return a display value in `weight`, such as `45lbs` or `small`.
+To edit an existing pet, pass its UUID or `custom_id`:
 
-Use `pets.getForm({ petIdentifier })` to edit an existing pet by UUID or
-`custom_id`. It returns the assigned form, record UUID, species, and
-`updated_at`. Use that UUID and timestamp when calling `pets.update()`.
+```typescript
+const form = await pawplacer.pets.getForm("DOG-2026-001");
+form.record; // { id, species, updated_at }
+```
+
+That returns the form assigned to the pet, plus its UUID, species, and `updated_at`. Pass the `updated_at` as `expectedUpdatedAt` when you call `pets.update()`.
+
+A pet's `weight` comes back as display text, such as `45lbs` or `small`.
 
 Ordinary pet responses omit internal answers. To read them, use an API key with **Read
 internal pet fields** enabled in **Settings > SDK/API**.
@@ -236,8 +234,7 @@ await pawplacer.people.create(
 Use `{ create: petInput }` in place of `{ pet_id: petId }` to create a new
 pet. The surrender, new pets, and links save together. The response's
 `pet_ids` lists the registered pets in submission order. Reuse the same
-idempotency key when retrying. Upgrade PawPlacer before using nested writes
-with SDK 2.2.
+idempotency key when retrying.
 
 ## Adoption fees and contracts
 
@@ -264,7 +261,7 @@ await pawplacer.pets.create(pet, { idempotencyKey: `pet-sync:${externalId}` });
 pawplacer.lastResponseMeta.idempotencyReplay; // true if this was a replay
 ```
 
-Reusing a key with a different payload returns a 409. Pass `{ idempotencyKey: false }` to send no key; the write is then not retried. Pass `{ retry: false }` to keep the key but turn off retries.
+Reusing a key with a different payload returns a 409. Pass `{ idempotencyKey: false }` to send no key; the write is then not retried. To turn off retries everywhere, set `retryLimit: 0` on the client.
 
 GETs and keyed writes are retried up to `retryLimit` times (default 2) within
 `totalTimeout`, which covers attempts and retry waits. If a rate-limit response
@@ -325,9 +322,11 @@ Invalid input, such as a missing required field, throws a plain `Error` before a
 
 ## Caching
 
-GET responses are cached in memory, per process. The SDK follows the API's `Cache-Control` header. Today that means a response is reused for 60 seconds, then served for up to 5 more minutes while it's refreshed in the background. Refreshes send `If-None-Match`, so unchanged data comes back as a small 304. If a refresh fails, the last good response keeps being served.
+GET responses are cached in memory, per process. The SDK follows the API's `Cache-Control` header. Today that means a response is reused for 60 seconds, then served for up to 5 more minutes while it's refreshed in the background. Refreshes send `If-None-Match`, so unchanged data comes back as a small 304.
 
-Creates and updates clear the cached lists they affect.
+If a refresh fails because of a network error, a timeout, a 408 or 429, or a 5xx, the cached response is still served until those 5 minutes are up. Any other API error, such as a 401, 403, or 404, drops the cached response at once, so a revoked key or a deleted pet stops returning data.
+
+Creates clear the cached lists they affect. A pet update also clears every cached pet, so a pet read by its `custom_id` is fetched again.
 
 ```typescript
 const pawplacer = new PawPlacerClient({
@@ -346,7 +345,7 @@ pawplacer.cacheStats(); // { hits, misses, refreshes, size, maxSize }
 
 Turn it off with `cache: { enabled: false }`.
 
-Cache keys are `pets:list:<query>`, `pets:get:<id>`, `pets:custom-fields`, `people:list:<query>`, `people:get:<type>:<id>`, `people:custom-fields:<type>`, `adoption-fees`, and `contracts:<type>`.
+Cache keys are `pets:list:<query>`, `pets:get:<idOrCustomId>`, `pets:form`, `people:list:<query>`, `people:get:<type>:<id>`, `people:form:<type>`, `adoption-fees`, and `contracts:<type>`.
 
 ## Rate limits
 
@@ -386,8 +385,7 @@ const pawplacer = new PawPlacerClient({
 });
 ```
 
-When you set `timeout` and omit `totalTimeout`, the SDK uses that timeout for the
-request budget too.
+If you set `timeout` above 30 seconds and leave out `totalTimeout`, the budget grows to match it.
 
 ## API reference
 
@@ -395,19 +393,21 @@ request budget too.
 | ------ | ------- |
 | `pets.list(params?)` | `GET /api/pets` |
 | `pets.listAll(params?)` | `GET /api/pets`, every page |
-| `pets.get(id, options?)` | `GET /api/pets/{id}`, with `include_internal=true` when requested |
+| `pets.get(idOrCustomId, options?)` | `GET /api/pets/{idOrCustomId}`, with `include_internal=true` when requested |
 | `pets.create(input, options?)` | `POST /api/pets` |
 | `pets.update(idOrCustomId, input, options?)` | `PATCH /api/pets/{idOrCustomId}` |
-| `pets.getForm()` / `pets.getFields()` | `GET /api/pets/custom-fields` |
+| `pets.getForm(idOrCustomId?)` | `GET /api/pets/custom-fields`, with `pet=` when given |
 | `people.list(params)` | `GET /api/people?type=` |
 | `people.listAll(params)` | `GET /api/people?type=`, every page |
 | `people.get(id, type)` | `GET /api/people/{id}?type=` |
 | `people.create(input, options?)` | `POST /api/people` |
-| `people.getForm(type)` / `people.getFields(type)` | `GET /api/people/custom-fields?type=` |
+| `people.getForm(type)` | `GET /api/people/custom-fields?type=` |
 | `adoptionFees.get()` | `GET /api/adoption-fees` |
 | `contracts.get(type)` | `GET /api/contracts?type=` |
 
-All request and response types are exported, for example `Pet`, `PetCreateInput`, `PetUpdateInput`, `PetListParams`, `Person`, `PersonCreateInput`, `CustomField`, `WriteOptions`, and `ApiResponseMeta`.
+All request and response types are exported, for example `Pet`, `PetCreateInput`, `PetUpdateInput`, `PetListParams`, `PetForm`, `Person`, `PersonCreateInput`, `PersonForm`, `FormField`, `WriteOptions`, and `ApiResponseMeta`.
+
+The fixed value lists are exported too, for building pickers: `PET_SPECIES`, `PET_AGE_CATEGORIES`, `PET_SEXES`, `PET_SIZES`, `PET_HEALTH_STATUSES`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_TYPES`, `PERSON_STATUSES`, `PERSON_CREATE_STATUSES`, and `SURRENDER_URGENCIES`. Pet statuses are per workspace, so read them from `pets.getForm()`.
 
 ## Examples
 

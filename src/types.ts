@@ -9,7 +9,7 @@ export interface PawPlacerConfig {
   apiUrl?: string;
   /** Per-attempt timeout in milliseconds. Defaults to 10000. */
   timeout?: number;
-  /** Request budget including retries. Defaults to the configured timeout, or 30000 ms. */
+  /** Request budget including retries. Defaults to 30000, or `timeout` when that is longer. */
   totalTimeout?: number;
   /** Retries for GETs, and for writes that carry an idempotency key. Defaults to 2. */
   retryLimit?: number;
@@ -63,8 +63,6 @@ export interface FormField {
   internal_only?: boolean;
 }
 
-export type CustomField = FormField;
-
 export interface WriteOptions {
   /**
    * Sent as the `Idempotency-Key` header. Defaults to a random UUID per call.
@@ -72,8 +70,6 @@ export interface WriteOptions {
    * original result instead of writing twice. `false` sends no key.
    */
   idempotencyKey?: string | false;
-  /** Retry on timeouts, 429, and 5xx. Defaults to true when an idempotency key is sent. */
-  retry?: boolean;
 }
 
 export interface PetUpdateOptions extends WriteOptions {
@@ -84,21 +80,27 @@ export interface PetUpdateOptions extends WriteOptions {
 // Pet types
 // ---------------------------------------------------------------------------
 
-export type PetSpecies =
-  | "dog"
-  | "cat"
-  | "rabbit"
-  | "horse"
-  | "small_furry"
-  | "bird"
-  | "barnyard"
-  | "reptile"
-  | "scales_fins_other"
-  | "invertebrate";
-export type PetAgeCategory = "youngest" | "young" | "adult" | "senior";
-export type PetSex = "male" | "female" | "unknown";
-export type PetSize = "xSmall" | "small" | "medium" | "large" | "xLarge";
-export type PetHealthStatus = "unknown" | "poor" | "good" | "great";
+export const PET_SPECIES = [
+  "dog",
+  "cat",
+  "rabbit",
+  "horse",
+  "small_furry",
+  "bird",
+  "barnyard",
+  "reptile",
+  "scales_fins_other",
+  "invertebrate",
+] as const;
+export type PetSpecies = (typeof PET_SPECIES)[number];
+export const PET_AGE_CATEGORIES = ["youngest", "young", "adult", "senior"] as const;
+export type PetAgeCategory = (typeof PET_AGE_CATEGORIES)[number];
+export const PET_SEXES = ["male", "female", "unknown"] as const;
+export type PetSex = (typeof PET_SEXES)[number];
+export const PET_SIZES = ["xSmall", "small", "medium", "large", "xLarge"] as const;
+export type PetSize = (typeof PET_SIZES)[number];
+export const PET_HEALTH_STATUSES = ["unknown", "poor", "good", "great"] as const;
+export type PetHealthStatus = (typeof PET_HEALTH_STATUSES)[number];
 /**
  * Default pet status names. Accounts can rename these and add their own, so
  * any status name, label, or status UUID configured in PawPlacer is accepted.
@@ -118,44 +120,48 @@ export type PetStatus =
   | "archived"
   | "other"
   | (string & {});
-export type PetCompatibility =
-  | "activeLifestyle"
-  | "cats"
-  | "disabledMental"
-  | "disabledPhysical"
-  | "dogs"
-  | "families"
-  | "firstTimeOwners"
-  | "frequentTravelers"
-  | "houseTrained"
-  | "kids"
-  | "otherPets"
-  | "outdoorsLiving"
-  | "sedentaryLifestyle"
-  | "seniors"
-  | "smallApartments";
-export type PetTemperament =
-  | "affectionate"
-  | "aggressive"
-  | "cuddly"
-  | "curious"
-  | "docile"
-  | "energetic"
-  | "fearful"
-  | "gentle"
-  | "independent"
-  | "loyal"
-  | "mischievous"
-  | "moody"
-  | "playful"
-  | "protective"
-  | "quiet"
-  | "rough"
-  | "shy"
-  | "smart"
-  | "social"
-  | "stubborn"
-  | "vocal";
+export const PET_COMPATIBILITIES = [
+  "activeLifestyle",
+  "cats",
+  "disabledMental",
+  "disabledPhysical",
+  "dogs",
+  "families",
+  "firstTimeOwners",
+  "frequentTravelers",
+  "houseTrained",
+  "kids",
+  "otherPets",
+  "outdoorsLiving",
+  "sedentaryLifestyle",
+  "seniors",
+  "smallApartments",
+] as const;
+export type PetCompatibility = (typeof PET_COMPATIBILITIES)[number];
+export const PET_TEMPERAMENTS = [
+  "affectionate",
+  "aggressive",
+  "cuddly",
+  "curious",
+  "docile",
+  "energetic",
+  "fearful",
+  "gentle",
+  "independent",
+  "loyal",
+  "mischievous",
+  "moody",
+  "playful",
+  "protective",
+  "quiet",
+  "rough",
+  "shy",
+  "smart",
+  "social",
+  "stubborn",
+  "vocal",
+] as const;
+export type PetTemperament = (typeof PET_TEMPERAMENTS)[number];
 
 /** Pet returned by `pets.list`, `pets.get`, `pets.create`, and `pets.update`. */
 export interface Pet {
@@ -194,7 +200,7 @@ export interface Pet {
   image_url: string | null;
   coat_length: string | null;
   custom_field_data: Record<string, unknown>;
-  /** Always null: custom IDs are private intake data and are never returned. You can still pass one to `pets.update`. */
+  /** Always null: custom IDs are private intake data and are never returned. You can still pass one to `pets.get`, `pets.update`, and `pets.getForm`. */
   custom_id: string | null;
   intake_date: string | null;
   outcome_date: string | null;
@@ -239,9 +245,9 @@ export interface PetCreateInput {
   temperaments?: PetTemperament[];
   image_urls?: string[];
   coat_length?: string;
-  /** Keys come from `pets.getFields()`. On update, keys are merged into the existing data. */
+  /** Keys come from `pets.getForm()`. On update, keys are merged into the existing data. */
   custom_field_data?: Record<string, unknown>;
-  /** Your own ID for the pet. `pets.update` accepts it in place of the UUID. */
+  /** Your own ID for the pet. `pets.get`, `pets.update`, and `pets.getForm` accept it in place of the UUID. */
   custom_id?: string;
   /** Status UUID. Overrides `status`. */
   custom_status_id?: string;
@@ -290,20 +296,18 @@ export interface PetFormStatus {
   care_state: string;
 }
 
-export interface PetCustomFieldsResponse {
-  custom_fields: FormField[];
-  workspace?: { name: string };
-  statuses?: PetFormStatus[];
-  supported_species?: string[];
-  record?: { id: string; species: string | null; updated_at: string | null };
+export interface PetFormRecord {
+  id: string;
+  species: string | null;
+  updated_at: string | null;
 }
 
 export interface PetForm {
   fields: FormField[];
-  workspace?: { name: string };
-  statuses?: PetFormStatus[];
-  supported_species?: string[];
-  record?: { id: string; species: string | null; updated_at: string | null };
+  workspace: { name: string };
+  statuses: PetFormStatus[];
+  supported_species: string[];
+  record?: PetFormRecord;
 }
 
 // ---------------------------------------------------------------------------
@@ -317,16 +321,19 @@ export const PERSON_TYPES = [
   "volunteer",
 ] as const;
 export type PersonType = (typeof PERSON_TYPES)[number];
-export type PersonStatus =
-  | "pending"
-  | "active"
-  | "training"
-  | "inactive"
-  | "denied"
-  | "suspended"
-  | "blocked";
+export const PERSON_STATUSES = [
+  "pending",
+  "active",
+  "training",
+  "inactive",
+  "denied",
+  "suspended",
+  "blocked",
+] as const;
+export type PersonStatus = (typeof PERSON_STATUSES)[number];
 /** Statuses you can set on create. Adopters can't be `training`. */
-export type PersonCreateStatus = "pending" | "active" | "training" | "inactive";
+export const PERSON_CREATE_STATUSES = ["pending", "active", "training", "inactive"] as const;
+export type PersonCreateStatus = (typeof PERSON_CREATE_STATUSES)[number];
 
 /** Adopter, foster, surrender, or volunteer returned by the API. */
 export interface Person {
@@ -382,7 +389,7 @@ export interface PersonCreateInput {
   phone?: string | null;
   address?: string | null;
   status?: PersonCreateStatus;
-  /** Keys come from `people.getFields(type)`. */
+  /** Keys come from `people.getForm(type)`. */
   custom_field_data?: Record<string, unknown>;
   /** Fosters only. Whole number of pets. */
   capacity?: number | null;
@@ -400,13 +407,16 @@ export interface PersonCreateInput {
   pets?: SurrenderPetCreateInput[];
 }
 
+export const SURRENDER_URGENCIES = ["low", "normal", "high", "urgent"] as const;
+export type SurrenderUrgency = (typeof SURRENDER_URGENCIES)[number];
+
 export interface SurrenderPetCreateInput {
   /** UUID of an existing pet to link. Use this or `create`. */
   pet_id?: string | null;
   /** A new pet to create and link in the same transaction as the surrender. */
   create?: PetCreateInput;
   reason?: string | null;
-  urgency?: "low" | "normal" | "high" | "urgent";
+  urgency?: SurrenderUrgency;
   notes?: string | null;
   custom_data?: Record<string, unknown>;
 }
@@ -441,12 +451,6 @@ export interface PersonForm {
   application?: ApplicationFormSettings;
 }
 
-export interface PersonCustomFieldsResponse {
-  type: PersonType;
-  custom_fields: FormField[];
-  application?: ApplicationFormSettings;
-}
-
 // ---------------------------------------------------------------------------
 // Adoption fee types
 // ---------------------------------------------------------------------------
@@ -466,11 +470,8 @@ export interface AdoptionFeesResponse {
 // Contract types
 // ---------------------------------------------------------------------------
 
-export const CONTRACT_TYPES = PERSON_TYPES;
-export type ContractType = PersonType;
-
 export interface ContractResponse {
-  type: ContractType;
+  type: PersonType;
   content: string;
   updated_at: string | null;
 }

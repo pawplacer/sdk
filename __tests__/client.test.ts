@@ -5,7 +5,7 @@ import {
   PawPlacerApiError,
   PawPlacerResponseValidationError,
 } from "../src/errors";
-import { SDK_VERSION } from "../src/version";
+import { API_VERSION, SDK_VERSION } from "../src/version";
 import {
   MINIMAL_PET_INPUT,
   PET_ID,
@@ -37,6 +37,19 @@ describe("request budgets", () => {
     const firstKey = stub.requests[0].headers["idempotency-key"];
     expect(firstKey).toBeTruthy();
     expect(stub.requests[1].headers["idempotency-key"]).toBe(firstKey);
+  });
+
+  it("leaves room to retry when only the per-attempt timeout is set", async () => {
+    let attempt = 0;
+    stub.handler = async () => {
+      if (attempt++ === 0) await new Promise((resolve) => setTimeout(resolve, 160));
+      return { body: makePet() };
+    };
+
+    const pet = await stub.client({ timeout: 70 }).pets.get(PET_ID);
+
+    expect(pet.id).toBe(PET_ID);
+    expect(stub.requests).toHaveLength(2);
   });
 
   it("returns a rate limit error immediately when Retry-After exceeds the budget", async () => {
@@ -80,7 +93,7 @@ describe("construction", () => {
     ).not.toThrow();
   });
 
-  it("sends auth, accept, and user-agent headers and strips trailing slashes", async () => {
+  it("sends auth, accept, user-agent, and API version headers and strips trailing slashes", async () => {
     stub.handler = () => ({ body: page("pets", []) });
 
     await stub.client({ apiUrl: `${stub.url}///` }).pets.list();
@@ -90,6 +103,15 @@ describe("construction", () => {
     expect(headers["x-api-key"]).toBe("test-key");
     expect(headers.accept).toBe("application/json");
     expect(headers["user-agent"]).toBe(`pawplacer-sdk/${SDK_VERSION}`);
+    expect(headers["x-api-version"]).toBe(API_VERSION);
+  });
+
+  it("sends the API version on every endpoint", async () => {
+    stub.handler = () => ({ body: { ...page("people", []), type: "adopter" } });
+
+    await stub.client().people.list({ type: "adopter" });
+
+    expect(stub.requests[0].headers["x-api-version"]).toBe(API_VERSION);
   });
 });
 
@@ -208,18 +230,6 @@ describe("retries", () => {
 
     expect(stub.requests).toHaveLength(1);
     expect(stub.requests[0].headers["idempotency-key"]).toBeUndefined();
-  });
-
-  it("does not retry a PATCH when retry is false", async () => {
-    stub.handler = () => ({ status: 503, body: { error: "busy" } });
-
-    await expect(
-      stub
-        .client()
-        .pets.update(PET_ID, { description: "x" }, { retry: false }),
-    ).rejects.toBeInstanceOf(PawPlacerApiError);
-
-    expect(stub.requests).toHaveLength(1);
   });
 
   it("does not retry 4xx errors", async () => {
