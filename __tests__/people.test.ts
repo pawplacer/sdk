@@ -7,7 +7,6 @@ import {
   PET_ID_2,
   UUID_PATTERN,
   makePerson,
-  makePet,
   page,
   useStubServer,
 } from "./helpers";
@@ -129,7 +128,7 @@ describe("people.get", () => {
 });
 
 describe("people.create", () => {
-  it("posts the person with type in body and query, and an idempotency key", async () => {
+  it("posts the person with type in the body and an idempotency key", async () => {
     stub.handler = () => ({ status: 201, body: makePerson() });
 
     await stub.client().people.create({
@@ -143,7 +142,7 @@ describe("people.create", () => {
 
     const req = stub.requests[0];
     expect(req.method).toBe("POST");
-    expect(req.query.get("type")).toBe("adopter");
+    expect(req.query.get("type")).toBeNull();
     expect(req.headers["idempotency-key"]).toMatch(UUID_PATTERN);
     expect(req.body).toEqual({
       type: "adopter",
@@ -242,7 +241,7 @@ describe("people.create", () => {
         { pet_ids: Array.from({ length: 6 }, (_, i) => PET_ID.replace(/1$/, String(i))) },
         "more than 5 pet_ids",
       ],
-      [{ terms_accepted: false }, "terms_accepted must be true"],
+      [{ terms_accepted: "yes" }, "terms_accepted must be a boolean"],
     ])("rejects application %o", async (overrides, message) => {
       await expect(
         stub.client().people.create({
@@ -252,6 +251,21 @@ describe("people.create", () => {
         }),
       ).rejects.toThrow(message);
       expect(stub.requests).toHaveLength(0);
+    });
+
+    it.each([undefined, false])("leaves terms acceptance to the form when the input is %s", async (terms) => {
+      stub.handler = () => ({ status: 201, body: makePerson() });
+      await stub.client().people.create({
+        type: "adopter",
+        name: "Jane",
+        application: { pet_ids: [PET_ID], terms_accepted: terms },
+      });
+
+      expect(stub.requests[0].body).toEqual({
+        type: "adopter",
+        name: "Jane",
+        application: { pet_ids: [PET_ID], ...(terms !== undefined && { terms_accepted: terms }) },
+      });
     });
 
     it("only allows applications for adopters and fosters", async () => {
@@ -273,13 +287,12 @@ describe("people.create", () => {
   });
 
   describe("surrenders", () => {
-    it("creates new pets first, then links them with existing ones", async () => {
-      stub.handler = (req) =>
-        req.path === "/api/pets"
-          ? { status: 201, body: makePet({ id: PET_ID_2 }) }
-          : { status: 201, body: makePerson({ type: "surrender" }) };
+    it("sends new and existing pets together in one idempotent write", async () => {
+      stub.handler = () => ({
+        status: 201, body: makePerson({ type: "surrender", pet_ids: [PET_ID_2, PET_ID] }),
+      });
 
-      await stub.client().people.create(
+      const surrender = await stub.client().people.create(
         {
           type: "surrender",
           name: "Sam",
@@ -291,13 +304,14 @@ describe("people.create", () => {
         { idempotencyKey: "intake-7" },
       );
 
-      const [petCreate, personCreate] = stub.requests;
-      expect(petCreate.path).toBe("/api/pets");
-      expect(petCreate.headers["idempotency-key"]).toBe("intake-7:pet:0");
+      expect(stub.requests).toHaveLength(1);
+      const [personCreate] = stub.requests;
+      expect(personCreate.path).toBe("/api/people");
+      expect(surrender.pet_ids).toEqual([PET_ID_2, PET_ID]);
       expect(personCreate.headers["idempotency-key"]).toBe("intake-7");
       expect(personCreate.body).toMatchObject({
         pets: [
-          { pet_id: PET_ID_2, reason: "Moving", urgency: "high" },
+          { create: { ...MINIMAL_PET_INPUT, show_public: false }, reason: "Moving", urgency: "high" },
           { pet_id: PET_ID, notes: "Existing profile" },
         ],
       });
@@ -343,7 +357,21 @@ describe("people.create", () => {
   });
 });
 
-describe("people.getCustomFields", () => {
+describe("people.getFields", () => {
+  it("returns the application's form settings alongside its fields", async () => {
+    const application = {
+      template_id: PET_ID,
+      terms_required: false,
+      max_pets: 1,
+      pet_selection_enabled: true,
+      enabled: true,
+    };
+    stub.handler = () => ({ body: { type: "foster", application, custom_fields: [] } });
+    expect(await stub.client().people.getForm("foster")).toEqual({
+      type: "foster", application, fields: [],
+    });
+  });
+
   it("fetches fields for a type", async () => {
     stub.handler = () => ({
       body: {
@@ -354,7 +382,9 @@ describe("people.getCustomFields", () => {
       },
     });
 
-    const fields = await stub.client().people.getCustomFields("volunteer");
+    const people = stub.client().people;
+    const fields = await people.getFields("volunteer");
+    expect(await people.getCustomFields("volunteer")).toEqual(fields);
 
     expect(stub.requests[0].path).toBe("/api/people/custom-fields");
     expect(stub.requests[0].query.get("type")).toBe("volunteer");

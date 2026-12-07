@@ -2,6 +2,7 @@ import { PawPlacerResponseValidationError } from "./errors";
 import { isRecord, type JsonRecord } from "./internal";
 import type {
   AdoptionFeeEntry,
+  ApplicationFormSettings,
   AdoptionFeesResponse,
   ContractResponse,
   CustomField,
@@ -11,6 +12,7 @@ import type {
   PersonType,
   Pet,
   PetCustomFieldsResponse,
+  PetFormStatus,
 } from "./types";
 
 // These checks guard against API drift: they confirm the fields the SDK's
@@ -92,6 +94,7 @@ function checkPage(record: JsonRecord, context: string) {
 // ---------------------------------------------------------------------------
 
 const PET_SPEC: Spec = {
+  internal_custom_field_data: "object?",
   id: "string",
   name: "string",
   species: "string",
@@ -168,23 +171,52 @@ const CUSTOM_FIELD_SPEC: Spec = {
   field_order: "number?",
   hidden: "boolean?",
   internal_only: "boolean?",
+  options_by_species: "object?",
 };
 
 function validateCustomFields(
   response: JsonRecord,
   context: string,
 ): CustomField[] {
-  return expectArray(response, "custom_fields", context).map((field, index) =>
-    checkShape<CustomField>(field, CUSTOM_FIELD_SPEC, `custom_fields[${index}]`),
-  );
+  return expectArray(response, "custom_fields", context).map((field, index) => {
+    const path = `custom_fields[${index}]`;
+    const result = checkShape<CustomField>(field, CUSTOM_FIELD_SPEC, path);
+    for (const [species, options] of Object.entries(result.options_by_species ?? {})) {
+      if (!matchesKind(options, "string[]")) {
+        fail(`${path}.options_by_species.${species} must be an array of strings`, field);
+      }
+    }
+    return result;
+  });
 }
 
 export function validatePetCustomFieldsResponse(
   payload: unknown,
 ): PetCustomFieldsResponse {
-  const context = "pet custom fields response";
+  const context = "pet form response";
+  const record = checkShape<JsonRecord & { supported_species?: string[] }>(
+    payload, { supported_species: "string[]?" }, context,
+  );
   return {
-    custom_fields: validateCustomFields(expectRecord(payload, context), context),
+    custom_fields: validateCustomFields(record, context),
+    ...(record.supported_species !== undefined && { supported_species: record.supported_species }),
+    ...(record.record !== undefined && {
+      record: checkShape<NonNullable<PetCustomFieldsResponse["record"]>>(
+        record.record, { id: "string", species: "string|null", updated_at: "string|null" }, "record",
+      ),
+    }),
+    ...(record.workspace !== undefined && {
+      workspace: checkShape<{ name: string }>(record.workspace, { name: "string" }, "workspace"),
+    }),
+    ...(record.statuses !== undefined && {
+      statuses: expectArray(record, "statuses", context).map((status, index) =>
+        checkShape<PetFormStatus>(
+          status,
+          { id: "string", name: "string", label: "string", care_state: "string" },
+          `statuses[${index}]`,
+        ),
+      ),
+    }),
   };
 }
 
@@ -209,6 +241,7 @@ const PERSON_SPEC: Spec = {
   preferred_roles: "string[]?",
   languages: "string[]?",
   application: "object?",
+  pet_ids: "string[]?",
   created_at: "string",
   updated_at: "string",
 };
@@ -248,8 +281,8 @@ export function validatePersonListResponse(
 export function validatePersonCustomFieldsResponse(
   payload: unknown,
 ): PersonCustomFieldsResponse {
-  const context = "person custom fields response";
-  const response = checkShape<{ type: PersonType }>(
+  const context = "person form response";
+  const response = checkShape<JsonRecord & { type: PersonType }>(
     payload,
     { type: "string" },
     context,
@@ -257,6 +290,15 @@ export function validatePersonCustomFieldsResponse(
   return {
     type: response.type,
     custom_fields: validateCustomFields(response, context),
+    ...(response.application !== undefined && {
+      application: checkShape<ApplicationFormSettings>(response.application, {
+        template_id: "string",
+        terms_required: "boolean",
+        max_pets: "number",
+        pet_selection_enabled: "boolean",
+        enabled: "boolean",
+      }, "application settings"),
+    }),
   };
 }
 

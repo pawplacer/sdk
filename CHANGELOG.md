@@ -1,218 +1,112 @@
-# Changelog
+# PawPlacer SDK changelog
 
-All notable changes to `pawplacer-sdk` are documented in this file.
+## [2.2.0]
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+- Use `pets.getFields()` and `people.getFields(type)` to list form fields. Use `getForm()` for workspace settings such as pet statuses and application rules.
+- Call `pets.getForm({ petIdentifier })` to load an existing pet’s assigned form and the timestamp for a safe update.
+- New pets start private. Set `show_public: true` to make them public. Pet creation uses API 2.1.0 for active status validation.
+- Read internal pet answers with `pets.get(id, { includeInternal: true })` and a key with **Read internal pet fields**.
+- Create a surrender and its intake pets in one request on API 2.1.0.
+- Pet responses from API 2.1.0 return display-ready weights such as `45lbs`, including for imported pets.
 
-## [Unreleased]
+### Deprecated
+
+- `pets.getCustomFields()` and `people.getCustomFields(type)`. Use `getFields()`.
+- `CustomField`. Use `FormField`.
 
 ## [2.1.0] - 2026-11-30
 
-### Added
-
-- `pets.update(id, input, { expectedUpdatedAt })` sends the pet's `updated_at` from your last read as `X-Expected-Updated-At`. If the pet changed since, the API refuses the update with 412 and the SDK throws `PawPlacerStaleUpdateError`, whose `currentUpdatedAt` holds the pet's current `updated_at`. A stale update also clears cached pets, so the next read is current.
-- `PetUpdateOptions` and `PawPlacerStaleUpdateError` are exported.
+- Added `pets.update(id, input, { expectedUpdatedAt })` to protect newer edits. Pass the pet's last-read `updated_at`. If the record changed, the SDK throws `PawPlacerStaleUpdateError` with `currentUpdatedAt` and clears cached pet reads.
+- Exported `PetUpdateOptions` and `PawPlacerStaleUpdateError`.
 
 ## [2.0.0] - 2026-11-25
 
-### Fixed
+### Upgrade from 1.x
 
-- After a 304 revalidation, cached responses stay fresh for the API's `max-age` (60 seconds). Before, they fell back to a 3-hour default.
-- `pets.update(..., { retry: false })` and `{ idempotencyKey: false }` no longer retry the PATCH. The client retried every PATCH by default.
-- Cached `ETag` bodies are no longer kept in a second, unbounded map when the cache is disabled.
-- `lastResponseMeta.rateLimit` is omitted when the API reports `X-RateLimit-Remaining: -1`, which means usage wasn't known.
+- Requires Node.js 22.12 or later.
+- Catch `PawPlacerApiError` for non-2xx responses. Errors without an API error body use `http_<status>` as their code.
+- Removed `cache.refreshFrequency` and `cache.refreshFrequencyMinutes`. Use `cache.ttlSeconds`.
+- Removed `invalidateCache()` with no argument. Use `clearCache()`.
+- Removed `client.getPetById(id)`, `pets.getById`, and `people.getById`. Use `pets.get` and `people.get`.
+- Removed `client.findPets(filter, limit)`. Use `pets.list({ ...filter, limit })`.
+- Removed `pets.findMany` and `people.findMany`. Use `(await list(params)).data` for one page or `listAll(params)` for every page.
+- Removed `pets.search(query)` and `pets.getByStatus(status)`. Use `pets.list({ search: query })` and `pets.list({ status })`.
+- Removed `breeds`, `colors`, and `is_published` from `PetCreateInput`. Use `breed`, `color`, and `show_public`.
+- Replaced `CreateOptions`, `CreatePetOptions`, and `CreatePersonOptions` with `WriteOptions`. Replaced `PetCustomField` and `PersonCustomField` with `CustomField`.
+- Removed the exports `RequestManager`, `CacheManager`, `KyRequestOptions`, `RequestOptions`, `RequestCacheOptions`, `CacheSettings`, `CachePolicy`, `CacheMetrics`, the `validate*` helpers, `normalizeApiError`, `throwApiError`, and `throwIfApiError`.
+- `PetsApi`, `PeopleApi`, `AdoptionFeesApi`, and `ContractsApi` are type-only exports. The corresponding client properties are read-only.
+- `Pet.status` is a string containing the workspace status label. Unset pet enum fields can be `""`. Surrender `urgency` accepts `low`, `normal`, `high`, or `urgent`.
 
 ### Added
 
-- `pets.listAll(params)` and `people.listAll(params)` return async iterators that fetch every page.
-- `pets.update` can clear fields: `[]` clears lists and `""` clears text fields such as `description`, `weight`, and `intake_date`. Before, the SDK stripped empty values, so they never reached the API.
-- Types now match what the API sends:
-  - `PetSpecies` includes all 10 species (`horse`, `small_furry`, `bird`, `barnyard`, `reptile`, `scales_fins_other`, and `invertebrate` were missing).
-  - `PetCompatibility` includes `houseTrained`.
-  - `Pet` has `hold_until` and `is_sample`.
-  - `Person` has the volunteer fields `skills`, `interests`, `preferred_roles`, and `languages`. `people.create` accepts them.
-  - `PersonApplicationCreateInput` accepts `template_id` (the API returns 409 `form_changed` if the form changed since) and `external_user_id`.
-- `PetUpdateInput`, `WriteOptions`, `PERSON_TYPES`, `CONTRACT_TYPES`, and `SDK_VERSION` are exported.
-- `lastResponseMeta.sampleData` is `true` while the account has sample data active (from the `X-PawPlacer-Sample-Data` response header). API keys now work in sample workspaces, and responses include the sample records. `Pet.is_sample` marks sample pets.
-- Requests send `User-Agent: pawplacer-sdk/<version>`.
+- Use `pets.listAll(params)` and `people.listAll(params)` to iterate over every page.
+- Clear supported pet fields with `""` for text and `[]` for lists. `pets.create` can omit `health`.
+- Added the full species list, `houseTrained` compatibility, and the `hold_until` pet field.
+- Read and submit volunteer `skills`, `interests`, `preferred_roles`, and `languages`.
+- Pass `template_id` and `external_user_id` when submitting an application. A changed form returns `409 form_changed`.
+- Exported `PetUpdateInput`, `WriteOptions`, `PERSON_TYPES`, `CONTRACT_TYPES`, and `SDK_VERSION`.
+- Added `lastResponseMeta.sampleData` and `Pet.is_sample`. Requests identify the SDK version in `User-Agent`.
 
 ### Changed
 
-- **Node 22.12 or newer is required.** 1.6.x already depended on ky 2, which requires Node 22; the old `>=18` in package.json was wrong. 22.12 is the first release that can `require()` ky from the CommonJS build without a flag.
-- Every non-2xx response throws `PawPlacerApiError`, including responses without a PawPlacer error body (`code` is `http_<status>`). `status` is always set. Code that caught ky's `HTTPError` should catch `PawPlacerApiError` instead.
-- Caching follows the API's `Cache-Control` header: 60 seconds fresh, then 5 minutes of stale-while-revalidate. If a refresh fails, the SDK keeps serving the last good response. Eviction is now least-recently-used.
-- `cache.refreshFrequencyMinutes` is replaced by `cache.ttlSeconds`. The old option was silently overridden by the API's `Cache-Control` header. `ttlSeconds` really does override it.
-- `pets.create` no longer requires `health`, matching the API.
-- `Pet.status` is typed `string`. The API returns the status label (for example `"Available"`), not the camelCase name. `PetStatus` lists the account's default status names, and accepts any other string.
-- Pet enum fields (`species`, `sex`, `size`, `age_category`, `health`) are typed to allow `""`, which the API returns when they aren't set.
-- `SurrenderPetCreateInput.urgency` only accepts `low`, `normal`, `high`, or `urgent`. The API rejects any other value.
-- `PawPlacerClient.pets`, `.people`, `.adoptionFees`, and `.contracts` are `readonly`.
-- The published build is no longer minified, so stack traces are readable.
-
-### Removed
-
-These were deprecated or duplicated:
-
-| Removed | Use instead |
-| ------- | ----------- |
-| `client.getPetById(id)` | `client.pets.get(id)` |
-| `client.findPets(filter, limit)` | `client.pets.list({ ...filter, limit })` |
-| `pets.getById`, `people.getById` | `pets.get`, `people.get` |
-| `pets.findMany`, `people.findMany` | `(await list(params)).data`, or `listAll` |
-| `pets.search(query)` | `pets.list({ search: query })` |
-| `pets.getByStatus(status)` | `pets.list({ status })` |
-| `PetCreateInput.breeds`, `.colors`, `.is_published` | `breed`, `color`, `show_public` |
-| `cache.refreshFrequency`, `cache.refreshFrequencyMinutes` | `cache.ttlSeconds` |
-| `invalidateCache()` with no argument | `clearCache()` |
-| `CreateOptions`, `CreatePetOptions`, `CreatePersonOptions` | `WriteOptions` |
-| `PetCustomField`, `PersonCustomField` | `CustomField` |
-
-These internals were also exported and are no longer: `RequestManager`, `CacheManager`, `KyRequestOptions`, `RequestOptions`, `RequestCacheOptions`, `CacheSettings`, `CachePolicy`, `CacheMetrics`, the `validate*` functions, `normalizeApiError`, `throwApiError`, and `throwIfApiError`. The API never returns an error body with a 2xx status, so `throwIfApiError` had nothing to catch. `PetsApi`, `PeopleApi`, `AdoptionFeesApi`, and `ContractsApi` are still exported, as types only.
-
-### Known API behavior (unchanged, now documented)
-
-- `Pet.custom_id` and `Pet.microchip_id` are always `null` in responses. You can still update a pet by its `custom_id`.
-- `pets.get` needs the pet UUID. Only `pets.update` accepts a `custom_id`.
+- Cached reads follow `Cache-Control`, including after a `304`. The default API policy is 60 seconds fresh and five minutes of stale-while-revalidate. Failed background refreshes retain the last successful response.
+- `pets.update` skips retries with `{ retry: false }` or `{ idempotencyKey: false }`.
+- Disabling the cache also disables storage of ETag response bodies. Eviction uses least-recently-used order.
+- `lastResponseMeta.rateLimit` is omitted when rate-limit usage is unknown.
 
 ## [1.6.2] - 2026-11-25
 
-### Fixed
-
-- API errors throw `PawPlacerApiError` again, with the API's message, `code`, `status`, and `requestId`. Since 1.6.0, ky 2 read the error body before the SDK could, so every non-2xx response surfaced as ky's generic "Request failed with status code ..." `HTTPError` and the API's message was lost.
+- API errors expose the response's message, code, status, and request ID through `PawPlacerApiError`.
 
 ## [1.6.1] - 2026-08-12
 
-### Changed
-
-- Documented the raised per-key API rate limits: reads are now 2,000/hour for list endpoints and 5,000/hour for single-record endpoints, metadata endpoints (custom fields, adoption fees, contracts) are 50/hour, and writes are 250/hour. No SDK code changes are required. Limits are enforced server-side and still reported through `lastResponseMeta.rateLimit`.
+- Documented the per-key hourly limits. List reads allow 2,000 requests, single-record reads 5,000, metadata reads 50, and writes 250.
 
 ## [1.6.0] - 2026-08-11
 
-### Added
-
-- `people.create` accepts adopter/foster `application` metadata with PawPlacer pet IDs and accepted terms, returning the created application alongside the pending person.
-- Custom-field responses expose stable template, section, order, placeholder, and synced-column metadata for external form renderers.
-
-### Fixed
-
-- Request-layer declarations no longer force CommonJS NodeNext consumers to import the ESM-only `ky` type at runtime.
+- Submit adopter and foster applications through `people.create` with pet IDs and accepted terms.
+- Custom-field responses include template, section, order, placeholder, and synced-column metadata.
+- CommonJS consumers can use the request types with NodeNext module resolution.
 
 ## [1.5.0] - 2026-06-12
 
-### Changed
-
-- `people.create` now types create-time `status` as `PersonCreateStatus` (`pending`, `active`, `training`, or `inactive`) and no longer accepts `status_change_notes`; admin review states remain controlled by the PawPlacer API. This was already being stripped in the rpc, so this is effectively a non-change.
-
-### Added
-
-- `pets.update(idOrCustomId, payload, options?)` for partial pet updates through `PATCH /api/pets/{idOrCustomId}`.
+- Added `pets.update(idOrCustomId, payload, options?)` for partial pet updates.
+- `people.create` accepts `pending`, `active`, `training`, and `inactive` as initial statuses. Removed `status_change_notes` from the create input.
 
 ## [1.4.0] - 2026-05-31
 
-### Added
-
-- Example files are now typechecked as part of `npm run check`.
-
-### Fixed
-
-- Deprecated duplicate aliases are now marked in TypeScript docs and README guidance while remaining backward compatible.
-- `examples/basic-usage.ts` now keeps create calls opt-in so running the example is read-only by default.
-- Create payload validation now rejects malformed `adoption_fee`, `custom_field_data`, `capacity`, and surrender pet `custom_data` values before sending a request.
-- README snippets now use copyable, complete examples for configuration, idempotent creates, error handling, and CommonJS usage.
-- `people.create` now rejects `pets` on non-surrender people before any pet creation side effects.
-- Surrender pet links are fully validated before the SDK creates any new pets for a surrender intake.
-
-### Added
-
-- Surrender support in the People API. `PersonType` now accepts `"surrender"` for `people.list`, `people.get`, `people.getById`, `people.findMany`, `people.create`, and `people.getCustomFields`.
-- Surrender pet intake items can be included during `people.create({ type: "surrender", pets: [...] })`.
-- Volunteer support in the People API. `PersonType` now accepts `"volunteer"` for `people.list`, `people.get`, `people.getById`, `people.findMany`, `people.create`, and `people.getCustomFields`.
+- Added surrender and volunteer records to the People API, including pet intake items on surrender creates.
+- Create requests validate fees, custom fields, capacity, and surrender pet data before sending a request.
+- Deprecated duplicate resource aliases.
 
 ## [1.3.1] - 2026-05-02
 
-### Added
-
-- `hidden` and `internal_only` metadata on `CustomField` responses when returned by the API, so SDK consumers can filter fields without matching labels.
+- Custom-field responses include `hidden` and `internal_only` metadata when available.
 
 ## [1.3.0] - 2026-04-10
 
-### Added
-
-- **People API** (`client.people`) — list, get, create, and getCustomFields for adopters and fosters via `GET/POST /api/people`. All endpoints require a `type` parameter (`"adopter"` or `"foster"`).
-- **Adoption Fees API** (`client.adoptionFees`) — fetch the account's adoption fee configuration via `GET /api/adoption-fees`.
-- **Contracts API** (`client.contracts`) — fetch terms & conditions markdown via `GET /api/contracts?type=adopter|foster|volunteer|surrender`.
-- `global_adoption_fee` field on `Pet` responses — the resolved fee from the account's fee rules when no manual override is set.
-- New types: `Person`, `PersonCreateInput`, `PersonListParams`, `PersonListResponse`, `PersonType`, `PersonStatus`, `PersonCustomField`, `PersonCustomFieldsResponse`, `CreatePersonOptions`, `AdoptionFeeEntry`, `AdoptionFeesResponse`, `ContractResponse`, `ContractType`.
-- Shared types: `CustomField` (base for both pet and person custom fields), `CreateOptions` (base for pet and person create options), `PetListResponse` (type alias for `PaginatedResponse<Pet>`).
-- `throwIfApiError(payload)` utility for one-line API error checking.
-
-### Changed
-
-- Internal custom field and create option helpers are shared across resources. Existing `PetCustomField` and `CreatePetOptions` interfaces remain available.
-
-### Compatibility Notes
-
-- This is a semver-minor upgrade and is fully backward compatible.
-- Existing `PetCustomField` and `CreatePetOptions` imports continue to work as before.
-- No existing methods were changed or removed.
+- Added `people`, `adoptionFees`, and `contracts` resources.
+- Pet responses include the resolved `global_adoption_fee`.
+- Exported resource types, shared custom-field and create types, and `throwIfApiError`.
 
 ## [1.2.0] - 2026-03-15
 
-### Added
-
-- Idempotency key support for `pets.create(data, { idempotencyKey })`. When provided, the API guarantees at-most-once creation even if the request is retried. Keys are valid for 24 hours. POST requests are automatically retried on transient failures when an idempotency key is present.
-- `lastResponseMeta` on `PawPlacerClient` exposing rate limit info (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`), request ID, API version, and idempotency replay status from the most recent API response.
-- New types: `CreatePetOptions`, `RateLimitInfo`, `ApiResponseMeta`.
-- `PawPlacerApiError` class extending `Error` with first-class `code`, `requestId`, and `apiError` properties for structured error handling.
-- ETag / conditional request support: the SDK stores `ETag` headers from API responses and sends `If-None-Match` on subsequent cached GET requests. When the API responds with `304 Not Modified`, the SDK returns cached data without re-downloading the payload.
-- `CacheManager.peek(key)` method for reading cached values regardless of TTL.
-
-### Changed
-
-- `throwApiError` now throws `PawPlacerApiError` (extends `Error`) instead of a plain `Error`. The `code` and `requestId` fields are now accessible directly on the error object, in addition to the existing `apiError` property.
-- Cache invalidation (`invalidate`, `invalidateMatching`, `clearCache`) now also clears stored ETags for the affected entries.
-
-### Compatibility Notes
-
-- This is a semver-minor upgrade and is intended to be backward compatible.
-- `pets.create(data)` continues to work without the second argument.
-- `PawPlacerApiError` extends `Error`, so existing `catch` blocks continue to work. The new `.code` and `.requestId` properties are additive.
+- Pass `{ idempotencyKey }` to `pets.create` to retry transient failures safely. Keys are valid for 24 hours.
+- Added `lastResponseMeta` with the request ID, rate limits, API version, and idempotency replay status.
+- Added `PawPlacerApiError` with `code`, `requestId`, and `apiError`.
+- Added conditional GETs using ETags and `CacheManager.peek(key)`.
 
 ## [1.1.0] - 2026-02-17
 
-### Added
-
-- Expanded `Pet` response typing to match the full public pet payload from `GET /api/pets` and `GET /api/pets/{id}`.
-- Added `tags` to `Pet` as a string array of pet tag labels.
-- Added `updated_since` filter support to `pets.list(...)` for incremental sync workflows.
-- Published OpenAPI 3.1 contract URL in docs for non-JS client generation and tooling imports.
-- Added `allowBrowser?: boolean` config guard for explicit browser opt-in during local development.
-- Added normalized API error support for `{ error }`, `{ message }`, and `{ errors }` payloads with details attached to `error.apiError`.
-- Added `is_published` as an input alias for `show_public` in `pets.create(...)`.
-
-### Changed
-
-- Request deduplication now applies only to `GET` requests, avoiding mutation coupling.
-- API base URL is normalized to avoid duplicate slashes.
-
-### Removed
-
-- No SDK methods were removed in this release.
-
-### Compatibility Notes
-
-- This is a semver-minor upgrade and is intended to be backward compatible.
-- Existing integrations continue to work without code changes.
+- Expanded pet response types and added `tags` and `pets.list` filtering by `updated_since`.
+- Published the OpenAPI 3.1 specification and added the development-only `allowBrowser` option.
+- Normalized API errors and added `is_published` as an alias for `show_public`.
+- Limited request deduplication to GETs and normalized the API base URL.
 
 ## [1.0.1] - 2026-02-16
 
-### Changed
-
-- Initial stable SDK packaging and docs polish.
+- Updated package metadata and examples.
 
 ## [1.0.0] - 2026-02-15
 
-### Added
-
-- First stable release of the official PawPlacer SDK.
+- First stable PawPlacer SDK release.

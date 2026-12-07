@@ -1,15 +1,18 @@
 import { HTTPError, type Options as KyOptions } from "ky";
 
-import type { CacheManager, FetchResult, Freshness } from "./cache";
+import type { CacheManager, FetchResult, ResponseFreshness } from "./cache";
 import { PawPlacerApiError } from "./errors";
+import { parseRetryAfterMs } from "./internal";
 import type { ApiResponseMeta, RateLimitInfo } from "./types";
 
 export interface GetOptions {
+  headers?: Record<string, string>;
   searchParams?: URLSearchParams;
   /** Cache key; defaults to the path plus query string. */
   cacheKey?: string;
   /** Skip the cache and fetch from the API. */
   forceRefresh?: boolean;
+  cache?: false;
 }
 
 export interface WriteOptions {
@@ -71,7 +74,7 @@ function parseResponseMeta(headers: Headers): ApiResponseMeta {
 /** Reads `max-age` and `stale-while-revalidate` from Cache-Control. */
 export function parseCacheControl(
   value: string | null,
-): Partial<Freshness> | undefined {
+): ResponseFreshness | undefined {
   if (!value) return undefined;
   const directives = new Map<string, string | undefined>();
   for (const part of value.toLowerCase().split(",")) {
@@ -79,13 +82,13 @@ export function parseCacheControl(
     if (name) directives.set(name, arg?.trim());
   }
   if (directives.has("no-store") || directives.has("no-cache")) {
-    return { maxAgeMs: 0, staleWhileRevalidateMs: 0 };
+    return { noStore: true };
   }
   const seconds = (name: string) => {
     const parsed = parseInteger(directives.get(name) ?? null);
     return parsed !== undefined && parsed >= 0 ? parsed * 1000 : undefined;
   };
-  const freshness: Partial<Freshness> = {};
+  const freshness: ResponseFreshness = {};
   const maxAgeMs = seconds("max-age");
   const staleWhileRevalidateMs = seconds("stale-while-revalidate");
   if (maxAgeMs !== undefined) freshness.maxAgeMs = maxAgeMs;
@@ -107,7 +110,7 @@ export class RequestManager {
   private ky: HttpClient;
   private cache: CacheManager | null;
 
-  constructor(ky: HttpClient, cache: CacheManager | null) {
+  constructor(ky: HttpClient, cache: CacheManager | null, private totalTimeout: number) {
     this.ky = ky;
     this.cache = cache;
   }
@@ -117,9 +120,9 @@ export class RequestManager {
   }
 
   async get<T>(path: string, options: GetOptions = {}): Promise<T> {
-    const { searchParams, forceRefresh } = options;
-    if (!this.cache) {
-      const result = await this.fetchJson<T>(path, { searchParams });
+    const { searchParams, forceRefresh, headers } = options;
+    if (!this.cache || options.cache === false) {
+      const result = await this.fetchJson<T>(path, { searchParams, ...(headers ? { headers } : {}) });
       return (result as { value: T }).value;
     }
     const query = searchParams?.toString();
@@ -131,7 +134,7 @@ export class RequestManager {
           searchParams,
           // Omit `headers` entirely when unused: ky treats `headers: undefined` as
           // "drop the instance headers", which would remove the API key.
-          ...(etag ? { headers: { "If-None-Match": etag } } : {}),
+          ...(etag ? { headers: { ...headers, "If-None-Match": etag } } : headers ? { headers } : {}),
         }),
       { forceRefresh },
     );
@@ -161,8 +164,8 @@ export class RequestManager {
     const key =
       idempotencyKey === false
         ? undefined
-        : (idempotencyKey ?? globalThis.crypto.randomUUID());
-    const shouldRetry = retry ?? key !== undefined;
+        : (idempotencyKey?.trim() || globalThis.crypto.randomUUID());
+    const shouldRetry = key !== undefined && retry !== false;
     const requestHeaders = {
       ...headers,
       ...(key ? { "Idempotency-Key": key } : {}),
@@ -205,7 +208,19 @@ export class RequestManager {
     options: KyOptions,
   ): Promise<Response> {
     try {
-      const response = await this.ky(path, { ...options, method });
+      const deadline = Date.now() + this.totalTimeout;
+      const response = await this.ky(path, {
+        ...options,
+        method,
+        retry: {
+          ...(typeof options.retry === "object" ? options.retry : {}),
+          shouldRetry: ({ error }: { error: Error }) => {
+            if (!(error instanceof HTTPError)) return undefined;
+            const delay = parseRetryAfterMs(error.response.headers);
+            return delay !== undefined && Date.now() + delay >= deadline ? false : undefined;
+          },
+        },
+      });
       this._lastResponseMeta = parseResponseMeta(response.headers);
       return response;
     } catch (error) {
@@ -229,7 +244,7 @@ export class RequestManager {
 }
 
 class NotModified extends Error {
-  constructor(readonly freshness?: Partial<Freshness>) {
+  constructor(readonly freshness?: ResponseFreshness) {
     super("Not Modified");
   }
 }

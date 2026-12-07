@@ -6,10 +6,12 @@ export interface Freshness {
   staleWhileRevalidateMs: number;
 }
 
+export type ResponseFreshness = Partial<Freshness> & { noStore?: true };
+
 /** Result of a fetch performed on behalf of the cache. */
 export type FetchResult<T> =
-  | { notModified: false; value: T; etag?: string; freshness?: Partial<Freshness> }
-  | { notModified: true; freshness?: Partial<Freshness> };
+  | { notModified: false; value: T; etag?: string; freshness?: ResponseFreshness }
+  | { notModified: true; freshness?: ResponseFreshness };
 
 export interface CacheSnapshot {
   hits: number;
@@ -52,7 +54,7 @@ function nonNegative(value: number | undefined): number | undefined {
 
 /**
  * In-memory, per-process response cache with stale-while-revalidate,
- * ETag revalidation, stale-if-error, and request de-duplication.
+ * ETag revalidation, and request de-duplication.
  */
 export class CacheManager {
   private store = new Map<string, CacheEntry<unknown>>();
@@ -85,7 +87,6 @@ export class CacheManager {
         this.metrics.hits += 1;
         if (!entry.pending) {
           this.metrics.refreshes += 1;
-          // Background refresh: failures keep serving the stale value.
           this.refresh(key, entry, fetcher).catch(() => {});
         }
         return entry.value as T;
@@ -97,13 +98,8 @@ export class CacheManager {
     }
 
     this.metrics.misses += 1;
-    const target = entry ?? this.createPlaceholder<T>(key);
-    if (target.pending && options.forceRefresh !== true) {
-      return target.pending;
-    }
-    return this.refresh(key, target, fetcher, {
-      serveStaleOnError: !options.forceRefresh,
-    });
+    const target = entry && !entry.pending ? entry : this.createPlaceholder<T>(key);
+    return this.refresh(key, target, fetcher);
   }
 
   delete(key: string): void {
@@ -142,7 +138,6 @@ export class CacheManager {
     key: string,
     entry: CacheEntry<T>,
     fetcher: (etag: string | undefined) => Promise<FetchResult<T>>,
-    { serveStaleOnError = true }: { serveStaleOnError?: boolean } = {},
   ): Promise<T> {
     const pending = fetcher(entry.hasValue ? entry.etag : undefined)
       .then((result) => {
@@ -162,7 +157,7 @@ export class CacheManager {
         entry.freshUntil = now + maxAgeMs;
         entry.staleUntil = now + maxAgeMs + staleWhileRevalidateMs;
         if (current) {
-          if (maxAgeMs + staleWhileRevalidateMs <= 0 || this.maxSize === 0) {
+          if (result.freshness?.noStore || maxAgeMs + staleWhileRevalidateMs <= 0 || this.maxSize === 0) {
             this.store.delete(key);
           } else {
             this.touch(key, entry);
@@ -172,10 +167,7 @@ export class CacheManager {
         return entry.value as T;
       })
       .catch((error: unknown) => {
-        if (serveStaleOnError && entry.hasValue) {
-          return entry.value as T;
-        }
-        if (!entry.hasValue && this.store.get(key) === entry) {
+        if (this.store.get(key) === entry) {
           this.store.delete(key);
         }
         throw error;

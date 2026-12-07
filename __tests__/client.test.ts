@@ -21,6 +21,37 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("request budgets", () => {
+  it("retries a timed out create with the same idempotency key", async () => {
+    let attempt = 0;
+    stub.handler = async () => {
+      if (attempt++ === 0) await new Promise((resolve) => setTimeout(resolve, 160));
+      return { body: makePet() };
+    };
+
+    const pet = await stub.client({ timeout: 70, totalTimeout: 500 })
+      .pets.create(MINIMAL_PET_INPUT);
+
+    expect(pet.id).toBe(PET_ID);
+    expect(stub.requests).toHaveLength(2);
+    const firstKey = stub.requests[0].headers["idempotency-key"];
+    expect(firstKey).toBeTruthy();
+    expect(stub.requests[1].headers["idempotency-key"]).toBe(firstKey);
+  });
+
+  it("returns a rate limit error immediately when Retry-After exceeds the budget", async () => {
+    stub.handler = () => ({
+      status: 429,
+      body: { code: "rate_limited", error: "Wait" },
+      headers: { "retry-after": "60" },
+    });
+
+    await expect(stub.client({ totalTimeout: 500 }).pets.getForm())
+      .rejects.toMatchObject({ status: 429, retryAfterMs: 60_000 });
+    expect(stub.requests).toHaveLength(1);
+  });
+});
+
 describe("construction", () => {
   it("reads PAWPLACER_API_KEY when apiKey is omitted", async () => {
     vi.stubEnv("PAWPLACER_API_KEY", "  env-key  ");
@@ -332,7 +363,7 @@ describe("caching", () => {
 
   it("does not cache no-store responses", async () => {
     stub.handler = () => listResponse("no-store");
-    const client = stub.client();
+    const client = stub.client({ cache: { ttlSeconds: 60 } });
 
     await client.pets.list();
     await client.pets.list();
@@ -348,6 +379,27 @@ describe("caching", () => {
     await client.pets.list();
 
     expect(stub.requests).toHaveLength(1);
+  });
+
+  it.each([401, 403, 404])("evicts cached data after HTTP %s", async (status) => {
+    stub.handler = () => ({ body: makePet(), headers: { "cache-control": "max-age=60" } });
+    const client = stub.client();
+    await client.pets.get(PET_ID);
+    stub.handler = () => ({ status, body: { error: "Unavailable" } });
+
+    await expect(client.pets.get(PET_ID, { forceRefresh: true })).rejects.toMatchObject({ status });
+    await expect(client.pets.get(PET_ID)).rejects.toMatchObject({ status });
+    expect(client.cacheStats()?.size).toBe(0);
+  });
+
+  it("always checks access when requesting internal answers", async () => {
+    stub.handler = () => ({ body: makePet(), headers: { "cache-control": "max-age=60" } });
+    const client = stub.client({ cache: { ttlSeconds: 60 } });
+    await client.pets.get(PET_ID, { includeInternal: true });
+    stub.handler = () => ({ status: 403, body: { error: "Forbidden" } });
+
+    await expect(client.pets.get(PET_ID, { includeInternal: true })).rejects.toMatchObject({ status: 403 });
+    expect(client.cacheStats()?.size).toBe(0);
   });
 
   it("forceRefresh bypasses the cache", async () => {
