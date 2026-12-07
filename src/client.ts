@@ -18,7 +18,7 @@ function resolveApiKey(apiKey: string | undefined): string {
   const resolved = (apiKey ?? env?.PAWPLACER_API_KEY ?? "").trim();
   if (!resolved) {
     throw new Error(
-      "PawPlacer API key is required. Pass apiKey or set PAWPLACER_API_KEY. Generate a key in Settings > SDK & API.",
+      "PawPlacer API key is required. Pass apiKey or set PAWPLACER_API_KEY. Generate a key in Settings > SDK/API.",
     );
   }
   return resolved;
@@ -58,7 +58,6 @@ export class PawPlacerClient {
       },
       retry: {
         limit: config.retryLimit ?? 2,
-        // Writes are retried per request, only when they carry an idempotency key.
         methods: ["get"],
         statusCodes: [408, 429, 500, 502, 503, 504],
         backoffLimit: config.retryBackoffLimit ?? 3000,

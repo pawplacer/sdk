@@ -7,6 +7,7 @@ import {
   PET_ID_2,
   UUID_PATTERN,
   makePerson,
+  makePet,
   page,
   useStubServer,
 } from "./helpers";
@@ -25,6 +26,7 @@ describe("people.list", () => {
 
       const result = await stub.client().people.list({ type, status: "active" });
 
+      expect(Object.keys(result).sort()).toEqual(["data", "hasMore", "limit", "offset", "total", "type"]);
       expect(stub.requests[0].path).toBe("/api/people");
       expect(Object.fromEntries(stub.requests[0].query)).toEqual({
         status: "active",
@@ -42,6 +44,9 @@ describe("people.list", () => {
     );
     await expect(client.people.list({ type: "donor" } as never)).rejects.toThrow(
       "Must be one of: adopter, foster, surrender, volunteer",
+    );
+    await expect(client.people.listAll(undefined as never).next()).rejects.toThrow(
+      "Person type is required",
     );
     expect(stub.requests).toHaveLength(0);
   });
@@ -182,6 +187,21 @@ describe("people.create", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
+  it("sends tags, but not alongside an application", async () => {
+    stub.handler = () => ({ status: 201, body: makePerson({ tags: ["Repeat adopter"] }) });
+
+    await stub.client().people.create({ type: "adopter", name: "Jane", tags: [" Repeat adopter "] });
+    expect(stub.requests[0].body).toMatchObject({ tags: ["Repeat adopter"] });
+
+    await expect(
+      stub.client().people.create(
+        { type: "adopter", name: "Jane", tags: ["Repeat adopter"], application: { pet_ids: [PET_ID] } },
+        { idempotencyKey: APPLICATION_KEY },
+      ),
+    ).rejects.toThrow("Person tags cannot be sent with an application");
+    expect(stub.requests).toHaveLength(1);
+  });
+
   it("drops cached people lists after a create", async () => {
     stub.handler = (req) =>
       req.method === "POST"
@@ -297,6 +317,29 @@ describe("people.create", () => {
   });
 
   describe("surrenders", () => {
+    it("drops cached pets after linking an existing pet, whose updated_at moved", async () => {
+      let updatedAt = "2026-12-01T00:00:00.000000+00:00";
+      stub.handler = (req) => {
+        if (req.method === "POST") {
+          updatedAt = "2026-12-02T00:00:00.000000+00:00";
+          return { status: 201, body: makePerson({ type: "surrender", pet_ids: [PET_ID] }) };
+        }
+        return {
+          body: req.path === "/api/pets" ? page("pets", [makePet({ updated_at: updatedAt })]) : makePet({ updated_at: updatedAt }),
+          headers: { "cache-control": "max-age=60" },
+        };
+      };
+      const client = stub.client();
+
+      await client.pets.get(PET_ID);
+      await client.pets.list();
+      await client.people.create({ type: "surrender", name: "Sam", pets: [{ pet_id: PET_ID }] });
+
+      expect((await client.pets.get(PET_ID)).updated_at).toBe(updatedAt);
+      expect((await client.pets.list()).data[0].updated_at).toBe(updatedAt);
+      expect(stub.requests.filter((req) => req.method === "GET")).toHaveLength(4);
+    });
+
     it("sends new and existing pets together in one idempotent write", async () => {
       stub.handler = () => ({
         status: 201, body: makePerson({ type: "surrender", pet_ids: [PET_ID_2, PET_ID] }),

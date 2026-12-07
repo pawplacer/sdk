@@ -1,4 +1,5 @@
 import {
+  assertPersonType,
   assignDefined,
   buildSearchParams,
   isRecord,
@@ -7,40 +8,32 @@ import {
   optionalRecord,
   optionalString,
   optionalStringArray,
+  paginate,
   requireId,
   requireString,
 } from "../internal";
 import type { RequestManager } from "../request-manager";
-import {
-  PERSON_TYPES,
-  type Person,
-  type PersonApplicationCreateInput,
-  type PersonCreateInput,
-  type PersonForm,
-  type PersonListParams,
-  type PersonListResponse,
-  type PersonType,
-  type PetCreateInput,
-  type SurrenderPetCreateInput,
-  type WriteOptions,
+import type {
+  Person,
+  PersonApplicationCreateInput,
+  PersonCreateInput,
+  PersonForm,
+  PersonListParams,
+  PersonListResponse,
+  PersonType,
+  PetCreateInput,
+  SurrenderPetCreateInput,
+  WriteOptions,
 } from "../types";
 import {
   validatePerson,
   validatePersonForm,
   validatePersonListResponse,
 } from "../validation";
-import { preparePetCreate } from "./pets";
+import { CACHED_PET_READS, preparePetCreate } from "./pets";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function assertPersonType(type: unknown): asserts type is PersonType {
-  if (!PERSON_TYPES.includes(type as PersonType)) {
-    throw new Error(
-      `Person type is required. Must be one of: ${PERSON_TYPES.join(", ")}.`,
-    );
-  }
-}
 
 function normalizeApplication(
   application: PersonApplicationCreateInput,
@@ -67,7 +60,6 @@ function normalizeApplication(
   if (new Set(petIds).size !== petIds.length) {
     throw new Error("Person application pet_ids must be unique");
   }
-  // The API stores applications under a UUID idempotency key.
   const key = options?.idempotencyKey;
   if (key === false) {
     throw new Error("Person applications require an idempotency key");
@@ -123,7 +115,7 @@ export class PeopleApi {
 
   /** List adopters, fosters, surrenders, or volunteers. `type` is required. */
   async list(params: PersonListParams): Promise<PersonListResponse> {
-    assertPersonType(params?.type);
+    assertPersonType(params?.type, "Person");
     const searchParams = buildSearchParams(params);
     const response = await this.requests.get("api/people", {
       searchParams,
@@ -132,18 +124,12 @@ export class PeopleApi {
     return validatePersonListResponse(response);
   }
 
-  /** Iterate every person matching `params`, fetching pages as needed. */
-  async *listAll(
-    params: Omit<PersonListParams, "offset">,
-  ): AsyncGenerator<Person> {
-    const limit = params?.limit ?? 100;
-    let offset = 0;
-    while (true) {
-      const page = await this.list({ ...params, limit, offset });
-      yield* page.data;
-      if (!page.hasMore || page.data.length === 0) return;
-      offset += page.data.length;
-    }
+  /**
+   * Iterate every person matching `params`. `params.limit` is the page size
+   * (default 100), not a cap on the total.
+   */
+  listAll(params: Omit<PersonListParams, "offset">): AsyncGenerator<Person> {
+    return paginate((page) => this.list(page), params);
   }
 
   /** Fetch a single adopter, foster, surrender, or volunteer by ID. */
@@ -153,7 +139,7 @@ export class PeopleApi {
     options?: { forceRefresh?: boolean },
   ): Promise<Person> {
     const personId = requireId(id, "Person");
-    assertPersonType(type);
+    assertPersonType(type, "Person");
     const response = await this.requests.get(
       `api/people/${encodeURIComponent(personId)}`,
       {
@@ -179,11 +165,14 @@ export class PeopleApi {
     if (!isRecord(data)) {
       throw new Error("Person create payload must be an object");
     }
-    assertPersonType(data.type);
+    assertPersonType(data.type, "Person");
     if (data.application != null && data.pets != null) {
       throw new Error(
         "Person application and surrender pets cannot be provided together",
       );
+    }
+    if (data.application != null && data.tags != null) {
+      throw new Error("Person tags cannot be sent with an application");
     }
     if (data.pets != null && data.type !== "surrender") {
       throw new Error(
@@ -217,6 +206,7 @@ export class PeopleApi {
         "preferred_roles",
       ),
       languages: optionalStringArray(data.languages, "Person", "languages"),
+      tags: optionalStringArray(data.tags, "Person", "tags"),
       application:
         data.application != null
           ? normalizeApplication(data.application, data.type, options)
@@ -231,14 +221,12 @@ export class PeopleApi {
       }),
     );
     this.requests.invalidate("people:list:");
-    if (data.pets?.some((item) => item.create != null)) {
-      this.requests.invalidate("pets:list:");
-    }
+    if (data.pets) this.requests.invalidate(CACHED_PET_READS);
     return person;
   }
 
   async getForm(type: PersonType): Promise<PersonForm> {
-    assertPersonType(type);
+    assertPersonType(type, "Person");
     const response = await this.requests.get("api/people/custom-fields", {
       searchParams: new URLSearchParams({ type }),
       cacheKey: `people:form:${type}`,

@@ -193,12 +193,36 @@ describe("pets.create", () => {
     expect(stub.requests[0].headers["idempotency-key"]).toBe("sync:ext-1");
   });
 
-  it("does not require health", async () => {
+  it("sends alternative names, hold until, and tags, and clears them on update", async () => {
+    stub.handler = () => ({ status: 201, body: makePet({ alternative_names: "Bud", hold_until: "2099-01-31" }) });
+
+    const pet = await stub.client().pets.create({
+      ...MINIMAL_PET_INPUT,
+      status: "hold",
+      alternative_names: " Bud ",
+      hold_until: "2099-01-31",
+      tags: [" Urgent ", ""],
+    });
+    await stub.client().pets.update(PET_ID, { alternative_names: "", hold_until: "", tags: [] });
+
+    expect(stub.requests[0].body).toMatchObject({
+      alternative_names: "Bud",
+      hold_until: "2099-01-31",
+      tags: ["Urgent"],
+    });
+    expect(stub.requests[1].body).toEqual({ alternative_names: "", hold_until: "", tags: [] });
+    expect(pet.alternative_names).toBe("Bud");
+  });
+
+  it("leaves size and health to the workspace pet form", async () => {
     stub.handler = () => ({ status: 201, body: makePet() });
 
     await stub.client().pets.create(MINIMAL_PET_INPUT);
+    await stub.client().pets.create({ ...MINIMAL_PET_INPUT, size: "small" });
 
+    expect(stub.requests[0].body).not.toHaveProperty("size");
     expect(stub.requests[0].body).not.toHaveProperty("health");
+    expect(stub.requests[1].body).toMatchObject({ size: "small" });
   });
 
   it("preparePetCreate returns the exact body create sends, without a request", async () => {
@@ -221,7 +245,6 @@ describe("pets.create", () => {
     ["species"],
     ["age_category"],
     ["sex"],
-    ["size"],
     ["status"],
   ])("requires %s", async (field) => {
     const input = { ...MINIMAL_PET_INPUT, [field]: " " };
@@ -233,7 +256,7 @@ describe("pets.create", () => {
 
   it("names every missing required field at once", () => {
     expect(() => preparePetCreate({ name: "Max" } as never)).toThrow(
-      "Pet is missing required fields: species, age_category, sex, size, status",
+      "Pet is missing required fields: species, age_category, sex, status",
     );
   });
 
@@ -294,6 +317,18 @@ describe("pets.update", () => {
       intake_date: "",
       adoption_fee: "",
     });
+  });
+
+  it("refuses to clear a required field and ignores null", async () => {
+    stub.handler = () => ({ body: makePet() });
+
+    await expect(
+      stub.client().pets.update(PET_ID, { name: " ", sex: "" as never, weight: "5lbs" }),
+    ).rejects.toThrow("Pet required fields can't be cleared: name, sex");
+    expect(stub.requests).toHaveLength(0);
+
+    await stub.client().pets.update(PET_ID, { status: null, weight: "5lbs" } as never);
+    expect(stub.requests[0].body).toEqual({ weight: "5lbs" });
   });
 
   it("rejects an empty update", async () => {
@@ -456,11 +491,31 @@ describe("pets.getForm", () => {
     expect(stub.requests.map((req) => req.query.get("pet"))).toEqual(["CAT 04", "CAT 04"]);
   });
 
-  it("rejects a pet's form response without its record", async () => {
+  it("rejects a pet's form response without its record or its updated_at", async () => {
     stub.handler = () => ({ body: makePetFormBody() });
-
     await expect(stub.client().pets.getForm("DOG-04")).rejects.toThrow(
       "pet form response.record must be an object",
+    );
+
+    stub.handler = () => ({
+      body: makePetFormBody({ record: { id: PET_ID, species: "dog", updated_at: null } }),
+    });
+    await expect(stub.client().pets.getForm("DOG-04")).rejects.toThrow(
+      "record.updated_at must be string",
+    );
+  });
+
+  it("checks that field options are a list of strings", async () => {
+    const field = { field_key: "size", label: "Size", field_type: "select", required: false };
+    stub.handler = () => ({
+      body: makePetFormBody({ custom_fields: [{ ...field, options: ["small", "large"] }, { ...field, options: null }] }),
+    });
+    const { fields } = await stub.client().pets.getForm();
+    expect(fields.map((item) => item.options)).toEqual([["small", "large"], null]);
+
+    stub.handler = () => ({ body: makePetFormBody({ custom_fields: [{ ...field, options: [1] }] }) });
+    await expect(stub.client().pets.getForm()).rejects.toThrow(
+      "custom_fields[0].options must be string[] (optional)|null",
     );
   });
 

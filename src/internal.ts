@@ -1,14 +1,11 @@
+import { PERSON_TYPES, type PersonType } from "./types";
+
 export type JsonRecord = Record<string, unknown>;
 
 export function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * Converts a params object to URLSearchParams with sorted keys, so equal
- * params always produce the same cache key. Trims strings and skips
- * undefined, null, and empty-string values.
- */
 export function buildSearchParams(params?: object): URLSearchParams {
   const sp = new URLSearchParams();
   if (!params) return sp;
@@ -29,17 +26,10 @@ export function parseRetryAfterMs(headers: Headers): number | undefined {
   return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
 }
 
-export function requireString(
-  value: unknown,
-  label: string,
-  fieldName: string,
-  hint?: string,
-): string {
+export function requireString(value: unknown, label: string, fieldName: string): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (trimmed.length === 0) {
-    throw new Error(
-      `${label} ${fieldName} is required${hint ? `: ${hint}` : ""}`,
-    );
+    throw new Error(`${label} ${fieldName} is required`);
   }
   return trimmed;
 }
@@ -48,7 +38,6 @@ export function requireId(id: unknown, label: string): string {
   return requireString(id, label, "ID");
 }
 
-/** Returns a trimmed string, or undefined for null/undefined/blank. */
 export function optionalString(
   value: unknown,
   label: string,
@@ -62,7 +51,6 @@ export function optionalString(
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** Returns trimmed, non-blank strings, or undefined for null/undefined. */
 export function optionalStringArray(
   values: unknown,
   label: string,
@@ -116,12 +104,31 @@ export function optionalBoolean(
   return value;
 }
 
-/** Copies fields into `payload`, skipping undefined values. */
 export function assignDefined(
   payload: JsonRecord,
   fields: Record<string, unknown>,
 ): void {
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) payload[key] = value;
+  }
+}
+
+export function assertPersonType(type: unknown, label: string): asserts type is PersonType {
+  if (!PERSON_TYPES.includes(type as PersonType)) {
+    throw new Error(`${label} type is required. Must be one of: ${PERSON_TYPES.join(", ")}.`);
+  }
+}
+
+export async function* paginate<T, P extends { limit?: number }>(
+  list: (params: P & { limit: number; offset: number }) => Promise<{ data: T[]; hasMore: boolean }>,
+  params: P | undefined,
+): AsyncGenerator<T> {
+  const limit = params?.limit ?? 100;
+  let offset = 0;
+  while (true) {
+    const page = await list({ ...(params as P), limit, offset });
+    yield* page.data;
+    if (!page.hasMore || page.data.length === 0) return;
+    offset += page.data.length;
   }
 }

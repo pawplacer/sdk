@@ -1,5 +1,6 @@
+import { assertPersonType } from "../internal";
 import type { RequestManager } from "../request-manager";
-import { type ContractResponse, PERSON_TYPES, type PersonType } from "../types";
+import type { ContractResponse, PersonType } from "../types";
 import { validateContractResponse } from "../validation";
 
 export class ContractsApi {
@@ -7,11 +8,7 @@ export class ContractsApi {
 
   /** Fetch the terms & conditions markdown for a contract type. */
   async get(type: PersonType): Promise<ContractResponse> {
-    if (!PERSON_TYPES.includes(type)) {
-      throw new Error(
-        `Contract type is required. Must be one of: ${PERSON_TYPES.join(", ")}.`,
-      );
-    }
+    assertPersonType(type, "Contract");
     const response = await this.requests.get("api/contracts", {
       searchParams: new URLSearchParams({ type }),
       cacheKey: `contracts:${type}`,

@@ -9,10 +9,6 @@ function nonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/**
- * Normalizes a PawPlacer error body (`{ error, code, request_id, ... }`).
- * Returns null when the payload doesn't look like an API error.
- */
 export function normalizeApiError(payload: unknown): ApiError | null {
   if (!isRecord(payload)) {
     return null;
@@ -29,7 +25,6 @@ export function normalizeApiError(payload: unknown): ApiError | null {
     return null;
   }
 
-  // Spread preserves extra keys the API may add (e.g. `hint`, `docs`).
   return {
     ...payload,
     message,
