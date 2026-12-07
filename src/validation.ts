@@ -14,15 +14,11 @@ import type {
   PetForm,
   PetFormRecord,
   PetFormStatus,
+  PetListResponse,
 } from "./types";
-
-// These checks guard against API drift: they confirm the fields the SDK's
-// types promise are present with the right primitive types, and pass extra
-// fields through untouched.
 
 type Kind = "string" | "number" | "boolean" | "string[]" | "object";
 
-/** `kind` = required; `kind?` = may be absent; `kind|null` = may be null; `kind?|null` = either. */
 type Spec = Record<string, `${Kind}${"" | "?"}${"" | "|null"}`>;
 
 function fail(message: string, payload: unknown): never {
@@ -78,7 +74,7 @@ function expectArray(
 }
 
 function checkPage(record: JsonRecord, context: string) {
-  return checkShape<{
+  const { total, limit, offset, hasMore } = checkShape<{
     total: number;
     limit: number;
     offset: number;
@@ -88,11 +84,8 @@ function checkPage(record: JsonRecord, context: string) {
     { total: "number", limit: "number", offset: "number", hasMore: "boolean" },
     context,
   );
+  return { total, limit, offset, hasMore };
 }
-
-// ---------------------------------------------------------------------------
-// Pets
-// ---------------------------------------------------------------------------
 
 const PET_SPEC: Spec = {
   internal_custom_field_data: "object?",
@@ -132,6 +125,7 @@ const PET_SPEC: Spec = {
   weight: "string|null",
   adopted_by: "string|null",
   adopted_on: "string|null",
+  alternative_names: "string?|null",
   hold_until: "string?|null",
   is_sample: "boolean?",
   created_at: "string",
@@ -142,20 +136,16 @@ export function validatePet(payload: unknown, context = "pet"): Pet {
   return checkShape<Pet>(payload, PET_SPEC, context);
 }
 
-export function validatePetListResponse(payload: unknown) {
+export function validatePetListResponse(payload: unknown): PetListResponse {
   const context = "pets list response";
   const response = expectRecord(payload, context);
   return {
-    pets: expectArray(response, "pets", context).map((pet, index) =>
+    data: expectArray(response, "pets", context).map((pet, index) =>
       validatePet(pet, `pets[${index}]`),
     ),
     ...checkPage(response, context),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Form fields
-// ---------------------------------------------------------------------------
 
 const FORM_FIELD_SPEC: Spec = {
   field_key: "string",
@@ -164,6 +154,7 @@ const FORM_FIELD_SPEC: Spec = {
   required: "boolean",
   help_text: "string?|null",
   placeholder: "string?|null",
+  options: "string[]?|null",
   sync_to_column: "string?|null",
   template_id: "string?|null",
   section_id: "string?|null",
@@ -209,15 +200,11 @@ export function validatePetForm(payload: unknown): PetForm {
     supported_species: response.supported_species,
     ...(response.record !== undefined && {
       record: checkShape<PetFormRecord>(
-        response.record, { id: "string", species: "string|null", updated_at: "string|null" }, "record",
+        response.record, { id: "string", species: "string|null", updated_at: "string" }, "record",
       ),
     }),
   };
 }
-
-// ---------------------------------------------------------------------------
-// People
-// ---------------------------------------------------------------------------
 
 const PERSON_SPEC: Spec = {
   id: "string",
@@ -294,10 +281,6 @@ export function validatePersonForm(payload: unknown): PersonForm {
     }),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Adoption fees & contracts
-// ---------------------------------------------------------------------------
 
 const ADOPTION_FEE_SPEC: Spec = {
   species: "string",

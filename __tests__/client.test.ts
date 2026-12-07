@@ -292,6 +292,28 @@ describe("lastResponseMeta", () => {
     });
   });
 
+  it("reads an HTTP-date Retry-After the same way as the error's retryAfterMs", async () => {
+    const retryAt = new Date(Date.now() + 120_000).toUTCString();
+    stub.handler = () => ({
+      status: 429,
+      body: { error: "Rate limited", code: "rate_limited" },
+      headers: {
+        "x-ratelimit-limit": "2000",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "1767225600",
+        "retry-after": retryAt,
+      },
+    });
+    const client = stub.client({ retryLimit: 0 });
+
+    const error = await client.pets.list().catch((caught: unknown) => caught);
+
+    const retryAfter = client.lastResponseMeta.rateLimit?.retryAfter;
+    expect(retryAfter).toBeGreaterThan(100);
+    expect(retryAfter).toBeLessThanOrEqual(120);
+    expect(Math.ceil((error as PawPlacerApiError).retryAfterMs! / 1000)).toBe(retryAfter);
+  });
+
   it("flags responses from a workspace with sample data active", async () => {
     stub.handler = () => ({
       body: page("pets", [makePet({ is_sample: true })]),
@@ -343,6 +365,20 @@ describe("caching", () => {
     expect(client.cacheStats()).toMatchObject({ hits: 1, misses: 1, size: 1 });
   });
 
+  it("returns copies, so changing a result never changes the cache", async () => {
+    stub.handler = () => listResponse("max-age=60");
+    const client = stub.client();
+
+    const [first, concurrent] = await Promise.all([client.pets.list(), client.pets.list()]);
+    first.data[0].name = "Changed";
+    first.data[0].breed.push("Changed");
+    const again = await client.pets.list();
+
+    expect(concurrent.data[0].name).toBe(makePet().name);
+    expect(again.data[0]).toEqual(makePet());
+    expect(stub.requests).toHaveLength(1);
+  });
+
   it("de-duplicates concurrent identical GETs", async () => {
     stub.handler = () => listResponse("max-age=60");
     const client = stub.client();
@@ -366,6 +402,7 @@ describe("caching", () => {
     const fresh = await client.pets.list(); // fresh for 60s after the 304
 
     expect(stub.requests[1].headers["if-none-match"]).toBe('"v1"');
+    expect(stub.requests[1].headers["x-api-key"]).toBe("test-key");
     expect(stale.data).toHaveLength(1);
     expect(fresh.data).toHaveLength(1);
     expect(stub.requests).toHaveLength(2);

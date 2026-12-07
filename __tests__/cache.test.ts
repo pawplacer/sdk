@@ -217,7 +217,7 @@ describe("CacheManager", () => {
       () => new Promise<FetchResult<string>>((resolve) => (release = resolve)),
     );
 
-    cache.delete("k");
+    cache.deleteMatching("k");
     release(fresh("old"));
     await pending;
 

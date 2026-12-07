@@ -1,6 +1,21 @@
 # PawPlacer SDK changelog
 
-## [2.3.0]
+## [2.3.1] - 2026-12-07
+
+- `size` is optional. A pet create needs `name`, `species`, `age_category`, `sex`, and `status`, plus whatever the workspace's pet form marks required. The API names any that are missing.
+- A pet update that sends a blank `name`, `species`, `age_category`, `sex`, or `status` throws `Pet required fields can't be cleared` instead of silently leaving the field out.
+- A pet form's `record.updated_at` is typed `string`, so it can go straight into `expectedUpdatedAt`. `FormField.options` is typed `string[] | null` and checked.
+- `people.list` accepts any status read from a person.
+- Pets take `alternative_names`, `hold_until`, and `tags` on create and update, and responses include `alternative_names`. People take `tags` on create. Tags are labels from the workspace's tag list, which a form's Tags field returns as its `options`.
+
+### Fixed
+
+- Results served from the cache are copies. Changing a returned pet no longer changes what the next read returns.
+- A surrender that links an existing pet clears the cached pets, so the next `pets.get` sees the new `updated_at` and a guarded update doesn't fail as stale.
+- `people.list` no longer returns the raw `people` array next to `data`.
+- `lastResponseMeta.rateLimit.retryAfter` reads an HTTP-date `Retry-After`, like `PawPlacerApiError.retryAfterMs`.
+
+## [2.3.0] - 2026-12-07
 
 - `pets.get` takes a pet's `custom_id` as well as its UUID, like `pets.update`. A pet update now clears every cached pet, so a pet read by its `custom_id` is fetched again.
 - `pets.getForm(idOrCustomId)` loads the form assigned to an existing pet. It replaces `pets.getForm({ petIdentifier })`.
@@ -31,7 +46,7 @@
 
 The form cache keys are now `pets:form` and `people:form:<type>`.
 
-## [2.2.0]
+## [2.2.0] - 2026-12-07
 
 - Use `pets.getFields()` and `people.getFields(type)` to list form fields. Use `getForm()` for workspace settings such as pet statuses and application rules.
 - Call `pets.getForm({ petIdentifier })` to load an existing pet’s assigned form and the timestamp for a safe update.

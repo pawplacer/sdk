@@ -168,7 +168,6 @@ export const MINIMAL_PET_INPUT = {
   species: "dog",
   age_category: "young",
   sex: "male",
-  size: "medium",
   status: "available",
 } as const;
 

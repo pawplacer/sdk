@@ -1,7 +1,3 @@
-// ---------------------------------------------------------------------------
-// Client configuration
-// ---------------------------------------------------------------------------
-
 export interface PawPlacerConfig {
   /** Defaults to `process.env.PAWPLACER_API_KEY`. */
   apiKey?: string;
@@ -13,7 +9,7 @@ export interface PawPlacerConfig {
   totalTimeout?: number;
   /** Retries for GETs, and for writes that carry an idempotency key. Defaults to 2. */
   retryLimit?: number;
-  /** Maximum delay between retries in milliseconds. Defaults to 3000. */
+  /** Maximum calculated backoff between retries in milliseconds. Defaults to 3000. A `Retry-After` wait can be longer. */
   retryBackoffLimit?: number;
   /** Logs each request and retry with `console.debug`. */
   debug?: boolean;
@@ -24,17 +20,15 @@ export interface PawPlacerConfig {
     enabled?: boolean;
     /**
      * Seconds to serve a cached response before revalidating. Defaults to the
-     * API's `Cache-Control: max-age` (currently 60 seconds).
+     * API's `Cache-Control: max-age` (currently 60 seconds). With `0`, reads
+     * within the API's stale window return the previous response while it
+     * refreshes; use `forceRefresh` or `enabled: false` for reads that must be current.
      */
     ttlSeconds?: number;
     /** Maximum cached responses. Defaults to 1000. */
     maxSize?: number;
   };
 }
-
-// ---------------------------------------------------------------------------
-// Shared types
-// ---------------------------------------------------------------------------
 
 export interface PaginatedResponse<T> {
   data: T[];
@@ -51,7 +45,7 @@ export interface FormField {
   required: boolean;
   help_text?: string | null;
   placeholder?: string | null;
-  options?: unknown;
+  options?: string[] | null;
   options_by_species?: Record<string, string[]>;
   sync_to_column?: string | null;
   template_id?: string | null;
@@ -75,10 +69,6 @@ export interface WriteOptions {
 export interface PetUpdateOptions extends WriteOptions {
   expectedUpdatedAt?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Pet types
-// ---------------------------------------------------------------------------
 
 export const PET_SPECIES = [
   "dog",
@@ -182,7 +172,9 @@ export interface Pet {
   health: PetHealthStatus | "";
   breed: string[];
   color: string[];
+  /** Usually null: an age sent as years and months is stored as an estimated `age_birthday`. */
   age_years: string | null;
+  /** Usually null: an age sent as years and months is stored as an estimated `age_birthday`. */
   age_months: string | null;
   age_birthday: string | null;
   description: string;
@@ -209,10 +201,13 @@ export interface Pet {
   special_needs: string[];
   tags: string[];
   status_change_notes: string | null;
-  /** Display weight, such as `45lbs`, or a category on API 2.1.0. */
+  /** Display text, such as `45lbs` or `small`. Null when no weight is recorded. */
   weight: string | null;
   adopted_by: string | null;
   adopted_on: string | null;
+  /** Other names the pet goes by, or null. */
+  alternative_names?: string | null;
+  /** Date the hold ends, for a pet on Hold or a Stray. */
   hold_until?: string | null;
   /** True for pets that came from PawPlacer's sample data. */
   is_sample?: boolean;
@@ -220,20 +215,25 @@ export interface Pet {
   updated_at: string;
 }
 
+/**
+ * `name`, `species`, `age_category`, `sex`, and `status` are always required.
+ * The API also requires every field `pets.getForm()` reports as `required`
+ * that isn't `hidden`.
+ */
 export interface PetCreateInput {
   name: string;
   species: PetSpecies;
   age_category: PetAgeCategory;
   sex: PetSex;
-  size: PetSize;
-  /** An active workspace status name, label, or UUID. */
+  /** An active workspace status name, label, or UUID. A status with the Adopted role is refused: record adoptions in PawPlacer. */
   status: PetStatus;
+  size?: PetSize;
   health?: PetHealthStatus;
   breed?: string[];
   color?: string[];
-  /** Whole years as digits, e.g. `"3"`. */
+  /** Whole years as digits, e.g. `"3"`. Stored as an estimated `age_birthday`. */
   age_years?: string;
-  /** Whole months as digits, e.g. `"6"`. */
+  /** Whole months as digits, e.g. `"6"`. Stored as an estimated `age_birthday`. */
   age_months?: string;
   age_birthday?: string;
   description?: string;
@@ -249,6 +249,12 @@ export interface PetCreateInput {
   custom_field_data?: Record<string, unknown>;
   /** Your own ID for the pet. `pets.get`, `pets.update`, and `pets.getForm` accept it in place of the UUID. */
   custom_id?: string;
+  /** Other names the pet goes by. */
+  alternative_names?: string;
+  /** Date the hold ends (ISO 8601). Only while the status is Hold or Stray; send that status in the same request when changing it. */
+  hold_until?: string;
+  /** Labels from the workspace's pet tags: the tags field's `options` in `pets.getForm()`. Replaces the pet's tags on update. */
+  tags?: string[];
   /** Status UUID. Overrides `status`. */
   custom_status_id?: string;
   intake_date?: string;
@@ -268,9 +274,10 @@ export interface PetCreateInput {
 }
 
 /**
- * Partial pet update. Omitted fields are unchanged. To clear a field, send
- * `[]` for lists, or `""` for text fields such as `description`, `weight`,
- * `intake_date`, or `adoption_fee`.
+ * Partial pet update. Omitted and `null` fields are unchanged. To clear a
+ * field, send `[]` for lists, or `""` for text fields such as `description`,
+ * `weight`, `intake_date`, or `adoption_fee`. Fields the pet form requires
+ * can't be cleared, and neither can `health`, `size`, `age_years`, or `age_months`.
  */
 export type PetUpdateInput = Partial<PetCreateInput>;
 
@@ -281,7 +288,7 @@ export interface PetListParams {
   species?: PetSpecies;
   /** Status name or label, e.g. `"available"`. */
   status?: PetStatus;
-  /** Matches name and description. */
+  /** Matches name, breed, and description. */
   search?: string;
   /** ISO-8601 timestamp. Only pets updated since then. */
   updated_since?: string;
@@ -299,7 +306,7 @@ export interface PetFormStatus {
 export interface PetFormRecord {
   id: string;
   species: string | null;
-  updated_at: string | null;
+  updated_at: string;
 }
 
 export interface PetForm {
@@ -309,10 +316,6 @@ export interface PetForm {
   supported_species: string[];
   record?: PetFormRecord;
 }
-
-// ---------------------------------------------------------------------------
-// Person types (adopters, fosters, surrenders & volunteers)
-// ---------------------------------------------------------------------------
 
 export const PERSON_TYPES = [
   "adopter",
@@ -331,7 +334,7 @@ export const PERSON_STATUSES = [
   "blocked",
 ] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
-/** Statuses you can set on create. Adopters can't be `training`. */
+/** Statuses the SDK types allow on create. Adopters can't be `training`. */
 export const PERSON_CREATE_STATUSES = ["pending", "active", "training", "inactive"] as const;
 export type PersonCreateStatus = (typeof PERSON_CREATE_STATUSES)[number];
 
@@ -401,6 +404,8 @@ export interface PersonCreateInput {
   preferred_roles?: string[];
   /** Volunteers only. */
   languages?: string[];
+  /** Labels from the workspace's tags for this person type: the tags field's `options` in `people.getForm(type)`. Not with `application`. */
+  tags?: string[];
   /** Adopters and fosters only. Creates a pending person and their application in one request. */
   application?: PersonApplicationCreateInput;
   /** Surrenders only. Existing or new pets to save with the surrender. */
@@ -426,7 +431,7 @@ export interface PersonListParams {
   /** 1-100. Defaults to 20. */
   limit?: number;
   offset?: number;
-  status?: PersonStatus;
+  status?: PersonStatus | (string & {});
   /** Free-text search. */
   search?: string;
   /** ISO-8601 timestamp. Only people updated since then. */
@@ -451,10 +456,6 @@ export interface PersonForm {
   application?: ApplicationFormSettings;
 }
 
-// ---------------------------------------------------------------------------
-// Adoption fee types
-// ---------------------------------------------------------------------------
-
 export interface AdoptionFeeEntry {
   species: string;
   attribute_type: string;
@@ -466,19 +467,11 @@ export interface AdoptionFeesResponse {
   fees: AdoptionFeeEntry[];
 }
 
-// ---------------------------------------------------------------------------
-// Contract types
-// ---------------------------------------------------------------------------
-
 export interface ContractResponse {
   type: PersonType;
   content: string;
   updated_at: string | null;
 }
-
-// ---------------------------------------------------------------------------
-// API internals (errors, metadata, rate limits)
-// ---------------------------------------------------------------------------
 
 export interface ApiError {
   message: string;

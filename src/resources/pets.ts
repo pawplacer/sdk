@@ -6,6 +6,7 @@ import {
   optionalRecord,
   optionalString,
   optionalStringArray,
+  paginate,
   requireId,
 } from "../internal";
 import { PawPlacerResponseValidationError, PawPlacerStaleUpdateError } from "../errors";
@@ -32,13 +33,15 @@ const REQUIRED_FIELDS = [
   "species",
   "age_category",
   "sex",
-  "size",
   "status",
 ] as const satisfies ReadonlyArray<keyof PetCreateInput>;
 
-const CACHED_PET_READS = /^pets:(get|list):/;
+export const CACHED_PET_READS = /^pets:(get|list):/;
 
 const STRING_FIELDS = [
+  "alternative_names",
+  "hold_until",
+  "size",
   "health",
   "age_years",
   "age_months",
@@ -66,18 +69,15 @@ const STRING_ARRAY_FIELDS = [
   "temperaments",
   "image_urls",
   "special_needs",
+  "tags",
 ] as const satisfies ReadonlyArray<keyof PetCreateInput>;
 
-function normalizeAdoptionFee(value: unknown): string | undefined {
-  if (value == null) return undefined;
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value.toString();
-  }
-  if (typeof value === "string") return value.trim();
+function adoptionFeeText(value: unknown): unknown {
+  if (typeof value === "number" && Number.isFinite(value)) return value.toString();
+  if (value == null || typeof value === "string") return value;
   throw new Error("Pet adoption_fee must be a finite number or string");
 }
 
-/** Trimmed string. Blank strings are dropped on create and sent on update, where `""` clears the field. */
 function textField(
   value: unknown,
   field: string,
@@ -90,10 +90,6 @@ function textField(
   return normalized;
 }
 
-/**
- * Validates and trims a pet write payload. On create every required field must
- * be present; on update every field is optional.
- */
 function normalizePetPayload(
   data: unknown,
   mode: "create" | "update",
@@ -106,9 +102,15 @@ function normalizePetPayload(
   for (const field of REQUIRED_FIELDS) {
     payload[field] = optionalString(data[field], "Pet", field);
   }
-  const missing = REQUIRED_FIELDS.filter((field) => payload[field] === undefined);
-  if (mode === "create" && missing.length) {
+  const missing = REQUIRED_FIELDS.filter(
+    (field) =>
+      payload[field] === undefined && (mode === "create" || typeof data[field] === "string"),
+  );
+  if (missing.length && mode === "create") {
     throw new Error(`Pet is missing required fields: ${missing.join(", ")}`);
+  }
+  if (missing.length) {
+    throw new Error(`Pet required fields can't be cleared: ${missing.join(", ")}`);
   }
   for (const field of STRING_FIELDS) {
     payload[field] = textField(data[field], field, mode);
@@ -116,9 +118,7 @@ function normalizePetPayload(
   for (const field of STRING_ARRAY_FIELDS) {
     payload[field] = optionalStringArray(data[field], "Pet", field);
   }
-  const adoptionFee = normalizeAdoptionFee(data.adoption_fee);
-  payload.adoption_fee =
-    adoptionFee === "" && mode === "create" ? undefined : adoptionFee;
+  payload.adoption_fee = textField(adoptionFeeText(data.adoption_fee), "adoption_fee", mode);
   payload.spayed = optionalBoolean(data.spayed, "Pet", "spayed");
   payload.show_public = optionalBoolean(data.show_public, "Pet", "show_public");
   payload.custom_field_data = optionalRecord(
@@ -149,31 +149,21 @@ export class PetsApi {
   /** List pets with optional filters. Returns one page of results. */
   async list(params?: PetListParams): Promise<PetListResponse> {
     const searchParams = buildSearchParams(params);
-    const response = await this.requests.get("api/pets", {
-      searchParams,
-      cacheKey: `pets:list:${searchParams}`,
-    });
-    const { pets, ...page } = validatePetListResponse(response);
-    return { data: pets, ...page };
+    return validatePetListResponse(
+      await this.requests.get("api/pets", { searchParams, cacheKey: `pets:list:${searchParams}` }),
+    );
   }
 
   /**
-   * Iterate every pet matching `params`, fetching pages of `params.limit`
-   * (default 100) as needed.
+   * Iterate every pet matching `params`. `params.limit` is the page size
+   * (default 100), not a cap on the total.
    *
    * ```ts
    * for await (const pet of pawplacer.pets.listAll({ status: "available" })) { ... }
    * ```
    */
-  async *listAll(params?: Omit<PetListParams, "offset">): AsyncGenerator<Pet> {
-    const limit = params?.limit ?? 100;
-    let offset = 0;
-    while (true) {
-      const page = await this.list({ ...params, limit, offset });
-      yield* page.data;
-      if (!page.hasMore || page.data.length === 0) return;
-      offset += page.data.length;
-    }
+  listAll(params?: Omit<PetListParams, "offset">): AsyncGenerator<Pet> {
+    return paginate((page) => this.list(page), params);
   }
 
   /** Fetch a single pet by PawPlacer pet UUID or `custom_id`. */

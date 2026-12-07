@@ -1,16 +1,12 @@
 import { isTransientError } from "./errors";
 
-/** How long a response stays fresh, then how much longer it may be served stale. */
 export interface Freshness {
-  /** Serve from cache without a request for this long. */
   maxAgeMs: number;
-  /** After `maxAgeMs`, serve the cached value for this much longer while revalidating in the background. */
   staleWhileRevalidateMs: number;
 }
 
 export type ResponseFreshness = Partial<Freshness> & { noStore?: true };
 
-/** Result of a fetch performed on behalf of the cache. */
 export type FetchResult<T> =
   | { notModified: false; value: T; etag?: string; freshness?: ResponseFreshness }
   | { notModified: true; freshness?: ResponseFreshness };
@@ -18,7 +14,6 @@ export type FetchResult<T> =
 export interface CacheSnapshot {
   hits: number;
   misses: number;
-  /** Background revalidations started for stale entries. */
   refreshes: number;
   size: number;
   maxSize: number;
@@ -35,13 +30,10 @@ interface CacheEntry<T> {
 
 export interface CacheOptions {
   maxSize?: number;
-  /** Used when the API response has no Cache-Control header. */
   defaultFreshness?: Freshness;
-  /** When set, replaces the API's `max-age` for every entry. */
   maxAgeOverrideMs?: number;
 }
 
-// Mirrors the API's current `Cache-Control: max-age=60, stale-while-revalidate=300`.
 const DEFAULT_FRESHNESS: Freshness = {
   maxAgeMs: 60_000,
   staleWhileRevalidateMs: 300_000,
@@ -54,10 +46,6 @@ function nonNegative(value: number | undefined): number | undefined {
     : undefined;
 }
 
-/**
- * In-memory, per-process response cache with stale-while-revalidate,
- * ETag revalidation, and request de-duplication.
- */
 export class CacheManager {
   private store = new Map<string, CacheEntry<unknown>>();
   private readonly maxSize: number;
@@ -104,11 +92,6 @@ export class CacheManager {
     return this.refresh(key, target, fetcher);
   }
 
-  delete(key: string): void {
-    this.store.delete(key);
-  }
-
-  /** Removes keys containing `pattern` (string) or matching it (RegExp). */
   deleteMatching(pattern: string | RegExp): void {
     for (const key of this.store.keys()) {
       if (typeof pattern === "string" ? key.includes(pattern) : pattern.test(key)) {
@@ -144,7 +127,6 @@ export class CacheManager {
   ): Promise<T> {
     const pending = fetcher(entry.hasValue ? entry.etag : undefined)
       .then((result) => {
-        // Skip writes for entries invalidated while the request was in flight.
         const current = this.store.get(key) === entry;
         if (result.notModified) {
           if (!entry.hasValue) {
@@ -194,7 +176,6 @@ export class CacheManager {
     };
   }
 
-  /** Moves a key to the end of the Map so eviction drops least-recently-used entries first. */
   private touch(key: string, entry: CacheEntry<unknown>): void {
     this.store.delete(key);
     this.store.set(key, entry);

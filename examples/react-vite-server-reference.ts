@@ -16,7 +16,7 @@ export async function getAvailablePetsForReact(filters: {
   });
 
   return {
-    pets: result.data.map((pet) => ({
+    pets: result.data.filter((pet) => pet.show_public).map((pet) => ({
       id: pet.id,
       name: pet.name,
       species: pet.species,

@@ -7,16 +7,13 @@ import type { ApiResponseMeta, RateLimitInfo } from "./types";
 
 export interface GetOptions {
   searchParams?: URLSearchParams;
-  /** Cache key; defaults to the path plus query string. */
   cacheKey?: string;
-  /** Skip the cache and fetch from the API. */
   forceRefresh?: boolean;
   cache?: false;
 }
 
 export interface WriteOptions {
   json: unknown;
-  /** `false` sends no key. Defaults to a random UUID. */
   idempotencyKey?: string | false;
   headers?: Record<string, string>;
 }
@@ -31,7 +28,6 @@ function parseRateLimit(headers: Headers): RateLimitInfo | undefined {
   const limit = parseInteger(headers.get("x-ratelimit-limit"));
   const remaining = parseInteger(headers.get("x-ratelimit-remaining"));
   const reset = parseInteger(headers.get("x-ratelimit-reset"));
-  // The API sends `X-RateLimit-Remaining: -1` when it couldn't determine usage.
   if (
     limit === undefined ||
     remaining === undefined ||
@@ -41,9 +37,9 @@ function parseRateLimit(headers: Headers): RateLimitInfo | undefined {
     return undefined;
   }
   const rateLimit: RateLimitInfo = { limit, remaining, reset };
-  const retryAfter = parseInteger(headers.get("retry-after"));
-  if (retryAfter !== undefined && retryAfter >= 0) {
-    rateLimit.retryAfter = retryAfter;
+  const retryAfterMs = parseRetryAfterMs(headers);
+  if (retryAfterMs !== undefined) {
+    rateLimit.retryAfter = Math.ceil(retryAfterMs / 1000);
   }
   return rateLimit;
 }
@@ -67,7 +63,6 @@ function parseResponseMeta(headers: Headers): ApiResponseMeta {
   return meta;
 }
 
-/** Reads `max-age` and `stale-while-revalidate` from Cache-Control. */
 export function parseCacheControl(
   value: string | null,
 ): ResponseFreshness | undefined {
@@ -94,22 +89,16 @@ export function parseCacheControl(
   return Object.keys(freshness).length > 0 ? freshness : undefined;
 }
 
-/**
- * A ky instance, typed structurally so ky's ESM-only types stay out of the
- * published declarations (CommonJS consumers can't import them).
- */
 type HttpClient = (path: string, options: object) => Promise<Response>;
 
-/** Sends requests through ky, records response metadata, and applies the cache to GETs. */
 export class RequestManager {
   private _lastResponseMeta: ApiResponseMeta = {};
-  private ky: HttpClient;
-  private cache: CacheManager | null;
 
-  constructor(ky: HttpClient, cache: CacheManager | null, private totalTimeout: number) {
-    this.ky = ky;
-    this.cache = cache;
-  }
+  constructor(
+    private ky: HttpClient,
+    private cache: CacheManager | null,
+    private totalTimeout: number,
+  ) {}
 
   get lastResponseMeta(): ApiResponseMeta {
     return this._lastResponseMeta;
@@ -123,17 +112,16 @@ export class RequestManager {
     }
     const query = searchParams?.toString();
     const key = options.cacheKey ?? (query ? `${path}?${query}` : path);
-    return this.cache.resolve<T>(
+    const value = await this.cache.resolve<T>(
       key,
       (etag) =>
         this.fetchJson<T>(path, {
           searchParams,
-          // Omit `headers` entirely when unused: ky treats `headers: undefined` as
-          // "drop the instance headers", which would remove the API key.
           ...(etag ? { headers: { "If-None-Match": etag } } : {}),
         }),
       { forceRefresh },
     );
+    return structuredClone(value);
   }
 
   async post<T>(path: string, options: WriteOptions): Promise<T> {
@@ -170,7 +158,6 @@ export class RequestManager {
       ...(Object.keys(requestHeaders).length > 0
         ? { headers: requestHeaders }
         : {}),
-      // GET is the only method retried by default; writes opt in per request.
       ...(key ? { retry: { methods: [method] } } : {}),
     });
     return (await response.json()) as T;
@@ -226,7 +213,6 @@ export class RequestManager {
           parseCacheControl(response.headers.get("cache-control")),
         );
       }
-      // ky 2 consumes the error body into `error.data` before rejecting.
       throw PawPlacerApiError.from(
         error.data,
         response.status,
