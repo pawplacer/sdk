@@ -7,7 +7,7 @@ import { ContractsApi } from "./resources/contracts";
 import { PeopleApi } from "./resources/people";
 import { PetsApi } from "./resources/pets";
 import type { ApiResponseMeta, PawPlacerConfig } from "./types";
-import { SDK_VERSION } from "./version";
+import { API_VERSION, SDK_VERSION } from "./version";
 
 export const DEFAULT_API_URL = "https://www.pawplacer.com";
 
@@ -44,14 +44,16 @@ export class PawPlacerClient {
       ? (...args: unknown[]) => console.debug("[PawPlacer SDK]", ...args)
       : undefined;
 
-    const totalTimeout = config.totalTimeout ?? config.timeout ?? 30_000;
+    const timeout = config.timeout ?? 10_000;
+    const totalTimeout = config.totalTimeout ?? Math.max(30_000, timeout);
     const http = ky.create({
       prefix: (config.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/, ""),
       totalTimeout,
-      timeout: config.timeout ?? 10_000,
+      timeout,
       headers: {
         Accept: "application/json",
         "User-Agent": `pawplacer-sdk/${SDK_VERSION}`,
+        "X-Api-Version": API_VERSION,
         "X-API-Key": resolveApiKey(config.apiKey),
       },
       retry: {
@@ -101,8 +103,8 @@ export class PawPlacerClient {
 
   /**
    * Drops cached responses whose key contains `pattern` (or matches a RegExp).
-   * Keys: `pets:list:<query>`, `pets:get:<id>`, `pets:custom-fields`,
-   * `people:list:<query>`, `people:get:<type>:<id>`, `people:custom-fields:<type>`,
+   * Keys: `pets:list:<query>`, `pets:get:<idOrCustomId>`, `pets:form`,
+   * `people:list:<query>`, `people:get:<type>:<id>`, `people:form:<type>`,
    * `adoption-fees`, `contracts:<type>`.
    */
   invalidateCache(pattern: string | RegExp): void {

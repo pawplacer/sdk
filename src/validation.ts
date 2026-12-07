@@ -5,13 +5,14 @@ import type {
   ApplicationFormSettings,
   AdoptionFeesResponse,
   ContractResponse,
-  CustomField,
+  FormField,
   Person,
-  PersonCustomFieldsResponse,
+  PersonForm,
   PersonListResponse,
   PersonType,
   Pet,
-  PetCustomFieldsResponse,
+  PetForm,
+  PetFormRecord,
   PetFormStatus,
 } from "./types";
 
@@ -153,10 +154,10 @@ export function validatePetListResponse(payload: unknown) {
 }
 
 // ---------------------------------------------------------------------------
-// Custom fields
+// Form fields
 // ---------------------------------------------------------------------------
 
-const CUSTOM_FIELD_SPEC: Spec = {
+const FORM_FIELD_SPEC: Spec = {
   field_key: "string",
   label: "string",
   field_type: "string",
@@ -174,13 +175,13 @@ const CUSTOM_FIELD_SPEC: Spec = {
   options_by_species: "object?",
 };
 
-function validateCustomFields(
+function validateFormFields(
   response: JsonRecord,
   context: string,
-): CustomField[] {
+): FormField[] {
   return expectArray(response, "custom_fields", context).map((field, index) => {
     const path = `custom_fields[${index}]`;
-    const result = checkShape<CustomField>(field, CUSTOM_FIELD_SPEC, path);
+    const result = checkShape<FormField>(field, FORM_FIELD_SPEC, path);
     for (const [species, options] of Object.entries(result.options_by_species ?? {})) {
       if (!matchesKind(options, "string[]")) {
         fail(`${path}.options_by_species.${species} must be an array of strings`, field);
@@ -190,31 +191,25 @@ function validateCustomFields(
   });
 }
 
-export function validatePetCustomFieldsResponse(
-  payload: unknown,
-): PetCustomFieldsResponse {
+export function validatePetForm(payload: unknown): PetForm {
   const context = "pet form response";
-  const record = checkShape<JsonRecord & { supported_species?: string[] }>(
-    payload, { supported_species: "string[]?" }, context,
+  const response = checkShape<JsonRecord & { supported_species: string[] }>(
+    payload, { supported_species: "string[]" }, context,
   );
   return {
-    custom_fields: validateCustomFields(record, context),
-    ...(record.supported_species !== undefined && { supported_species: record.supported_species }),
-    ...(record.record !== undefined && {
-      record: checkShape<NonNullable<PetCustomFieldsResponse["record"]>>(
-        record.record, { id: "string", species: "string|null", updated_at: "string|null" }, "record",
+    fields: validateFormFields(response, context),
+    workspace: checkShape<PetForm["workspace"]>(response.workspace, { name: "string" }, "workspace"),
+    statuses: expectArray(response, "statuses", context).map((status, index) =>
+      checkShape<PetFormStatus>(
+        status,
+        { id: "string", name: "string", label: "string", care_state: "string" },
+        `statuses[${index}]`,
       ),
-    }),
-    ...(record.workspace !== undefined && {
-      workspace: checkShape<{ name: string }>(record.workspace, { name: "string" }, "workspace"),
-    }),
-    ...(record.statuses !== undefined && {
-      statuses: expectArray(record, "statuses", context).map((status, index) =>
-        checkShape<PetFormStatus>(
-          status,
-          { id: "string", name: "string", label: "string", care_state: "string" },
-          `statuses[${index}]`,
-        ),
+    ),
+    supported_species: response.supported_species,
+    ...(response.record !== undefined && {
+      record: checkShape<PetFormRecord>(
+        response.record, { id: "string", species: "string|null", updated_at: "string|null" }, "record",
       ),
     }),
   };
@@ -278,9 +273,7 @@ export function validatePersonListResponse(
   };
 }
 
-export function validatePersonCustomFieldsResponse(
-  payload: unknown,
-): PersonCustomFieldsResponse {
+export function validatePersonForm(payload: unknown): PersonForm {
   const context = "person form response";
   const response = checkShape<JsonRecord & { type: PersonType }>(
     payload,
@@ -289,7 +282,7 @@ export function validatePersonCustomFieldsResponse(
   );
   return {
     type: response.type,
-    custom_fields: validateCustomFields(response, context),
+    fields: validateFormFields(response, context),
     ...(response.application !== undefined && {
       application: checkShape<ApplicationFormSettings>(response.application, {
         template_id: "string",

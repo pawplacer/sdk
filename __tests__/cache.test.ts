@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CacheManager, type FetchResult } from "../src/cache";
+import { PawPlacerApiError } from "../src/errors";
 import { parseCacheControl } from "../src/request-manager";
 
 const fresh = <T>(value: T, extra: Partial<FetchResult<T>> = {}) =>
@@ -60,7 +61,23 @@ describe("CacheManager", () => {
     expect(await cache.resolve("k", fetcher)).toBe("b");
   });
 
-  it("expires cached responses even when revalidation fails", async () => {
+  it("keeps serving a cached response through its stale window when refreshes fail", async () => {
+    const cache = new CacheManager({ defaultFreshness: FRESHNESS });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(fresh("a"))
+      .mockRejectedValue(new Error("down"));
+
+    await cache.resolve("k", fetcher);
+    vi.advanceTimersByTime(2000);
+
+    expect(await cache.resolve("k", fetcher)).toBe("a");
+    await vi.runAllTimersAsync();
+    expect(await cache.resolve("k", fetcher)).toBe("a");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops serving a cached response after its stale window, even when revalidation fails", async () => {
     const cache = new CacheManager({ defaultFreshness: FRESHNESS });
     const fetcher = vi
       .fn()
@@ -71,7 +88,65 @@ describe("CacheManager", () => {
     vi.advanceTimersByTime(7000);
 
     await expect(cache.resolve("k", fetcher)).rejects.toThrow("down");
+  });
+
+  it.each([408, 429, 503, 520])(
+    "keeps serving a cached response when a background refresh gets HTTP %s",
+    async (status) => {
+      const cache = new CacheManager({ defaultFreshness: FRESHNESS });
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(fresh("a"))
+        .mockRejectedValue(PawPlacerApiError.from({ error: "Busy" }, status));
+
+      await cache.resolve("k", fetcher);
+      vi.advanceTimersByTime(2000);
+
+      expect(await cache.resolve("k", fetcher)).toBe("a");
+      await vi.runAllTimersAsync();
+      expect(await cache.resolve("k", fetcher)).toBe("a");
+    },
+  );
+
+  it("keeps the cached response when a forceRefresh overlapping a background refresh fails", async () => {
+    const cache = new CacheManager({ defaultFreshness: FRESHNESS });
+    let releaseBackground: (value: FetchResult<string>) => void = () => {};
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(fresh("a"))
+      .mockReturnValueOnce(new Promise((resolve) => { releaseBackground = resolve; }))
+      .mockRejectedValueOnce(PawPlacerApiError.from({ error: "Busy" }, 503))
+      .mockResolvedValueOnce(fresh("c"));
+
+    await cache.resolve("k", fetcher);
+    vi.advanceTimersByTime(2000);
+    expect(await cache.resolve("k", fetcher)).toBe("a");
+
+    await expect(cache.resolve("k", fetcher, { forceRefresh: true })).rejects.toThrow("Busy");
+    expect(await cache.resolve("k", fetcher)).toBe("a");
+    await vi.runAllTimersAsync();
+
+    releaseBackground(fresh("b"));
+    await vi.runAllTimersAsync();
+    expect(await cache.resolve("k", fetcher)).toBe("c");
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops a cached response when a refresh is refused for access or a missing record", async () => {
+    const cache = new CacheManager({ defaultFreshness: FRESHNESS });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(fresh("a"))
+      .mockRejectedValueOnce(PawPlacerApiError.from({ error: "Gone", code: "pet_not_found" }, 404))
+      .mockResolvedValueOnce(fresh("b"));
+
+    await cache.resolve("k", fetcher);
+    vi.advanceTimersByTime(2000);
+
+    expect(await cache.resolve("k", fetcher)).toBe("a");
+    await vi.runAllTimersAsync();
     expect(cache.stats().size).toBe(0);
+    expect(await cache.resolve("k", fetcher)).toBe("b");
   });
 
   it("throws fetch errors when there is no value, and on forceRefresh", async () => {

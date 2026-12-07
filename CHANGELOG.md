@@ -1,5 +1,36 @@
 # PawPlacer SDK changelog
 
+## [2.3.0]
+
+- `pets.get` takes a pet's `custom_id` as well as its UUID, like `pets.update`. A pet update now clears every cached pet, so a pet read by its `custom_id` is fetched again.
+- `pets.getForm(idOrCustomId)` loads the form assigned to an existing pet. It replaces `pets.getForm({ petIdentifier })`.
+- A pet form's `workspace`, `statuses`, and `supported_species` are always present.
+- The fixed value lists are exported: `PET_SPECIES`, `PET_AGE_CATEGORIES`, `PET_SEXES`, `PET_SIZES`, `PET_HEALTH_STATUSES`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_STATUSES`, `PERSON_CREATE_STATUSES`, and `SURRENDER_URGENCIES`. Their types are derived from them.
+- `preparePetCreate(input)` returns the exact body `pets.create` sends, without a request.
+- Every request sends `X-Api-Version`, exported as `API_VERSION`.
+- The SDK no longer counts an application's pets itself. The API enforces the form's `max_pets`, up to five.
+- A pet missing required fields names all of them in one error, such as `Pet is missing required fields: species, sex`.
+
+### Fixed
+
+- A refresh that fails with a network error, timeout, 408, 429, or 5xx keeps the cached response until its stale window ends, including when a `forceRefresh` read fails. In 2.2.0 it dropped the response, so the next read failed too. Other API errors, such as 401, 403, and 404, still drop it.
+- Setting `timeout` no longer shrinks the whole request budget to one attempt. `totalTimeout` defaults to 30 seconds, or `timeout` when that is longer.
+
+### Removed
+
+| Removed | Use instead |
+| ------- | ----------- |
+| `pets.getFields()`, `pets.getCustomFields()` | `(await pets.getForm()).fields` |
+| `people.getFields(type)`, `people.getCustomFields(type)` | `(await people.getForm(type)).fields` |
+| `pets.getForm({ petIdentifier })` | `pets.getForm(idOrCustomId)` |
+| `CustomField` | `FormField` |
+| `PetCustomFieldsResponse`, `PersonCustomFieldsResponse` | `PetForm`, `PersonForm` |
+| `CONTRACT_TYPES`, `ContractType` | `PERSON_TYPES`, `PersonType` |
+| `WriteOptions.retry` | `{ idempotencyKey: false }` for one write, or `retryLimit: 0` on the client |
+| `getForm(..., { forceRefresh: true })` | `invalidateCache("pets:form")` or `invalidateCache("people:form:<type>")` before the call |
+
+The form cache keys are now `pets:form` and `people:form:<type>`.
+
 ## [2.2.0]
 
 - Use `pets.getFields()` and `people.getFields(type)` to list form fields. Use `getForm()` for workspace settings such as pet statuses and application rules.
