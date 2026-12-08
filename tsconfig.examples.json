@@ -3,10 +3,12 @@
   "compilerOptions": {
     "baseUrl": ".",
     "noEmit": true,
+    "noUnusedLocals": true,
     "paths": {
-      "pawplacer-sdk": ["./src/index.ts"]
+      "pawplacer-sdk": ["./dist/index.d.mts"]
     },
     "rootDir": "."
   },
-  "include": ["src/**/*", "examples/**/*"]
+  "include": ["examples/**/*", "tmp/snippets/**/*"],
+  "exclude": []
 }

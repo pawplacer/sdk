@@ -1,236 +1,278 @@
+import { PawPlacerInputError } from "../errors";
 import {
   assertPersonType,
-  assignDefined,
-  buildSearchParams,
-  isRecord,
-  optionalBoolean,
-  optionalNumber,
-  optionalRecord,
-  optionalString,
-  optionalStringArray,
-  paginate,
+  checkListParams,
+  checkOptions,
+  isBlank,
+  READ_OPTIONS,
+  rejectUnknownKeys,
+  requireFields,
   requireId,
-  requireString,
-} from "../internal";
-import type { RequestManager } from "../request-manager";
+  requireRecord,
+  UUID_PATTERN,
+  WRITE_OPTIONS,
+} from "../input";
+import { buildSearchParams, type JsonRecord } from "../internal";
+import { paginate } from "../paginate";
+import type { Transport } from "../transport";
 import type {
+  ApplicationInput,
+  DescribedSurrenderPet,
+  PaginatedResponse,
   Person,
-  PersonApplicationCreateInput,
-  PersonCreateInput,
+  PersonCreateResult,
   PersonForm,
+  PersonInput,
   PersonListParams,
-  PersonListResponse,
   PersonType,
-  PetCreateInput,
-  SurrenderPetCreateInput,
+  ReadOptions,
+  SurrenderPetInput,
   WriteOptions,
 } from "../types";
 import {
   validatePerson,
+  validatePersonCreateResult,
   validatePersonForm,
-  validatePersonListResponse,
+  validatePersonPage,
 } from "../validation";
-import { CACHED_PET_READS, preparePetCreate } from "./pets";
+import { checkPetInput } from "./pets";
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type AnyKey<T> = T extends unknown ? keyof T : never;
 
-function normalizeApplication(
-  application: PersonApplicationCreateInput,
-  type: PersonType,
-  options: WriteOptions | undefined,
-): Record<string, unknown> {
-  if (!isRecord(application)) {
-    throw new Error("Person application must be an object");
-  }
+const PERSON_LIST_PARAMS = {
+  type: true,
+  status: true,
+  search: true,
+  updatedSince: true,
+  limit: true,
+  offset: true,
+  cursor: true,
+} as const satisfies Record<keyof PersonListParams, true>;
+
+const APPLICATION_FIELDS = {
+  pet_ids: true,
+  terms_accepted: true,
+  template_id: true,
+  external_user_id: true,
+} as const satisfies Record<keyof ApplicationInput, true>;
+
+const DESCRIBED_PET_FIELDS = {
+  name: true,
+  species: true,
+  breed: true,
+  color: true,
+  sex: true,
+  size: true,
+  age_category: true,
+  age_years: true,
+  age_months: true,
+  weight: true,
+  spayed: true,
+  medical_notes: true,
+  behavior_notes: true,
+} as const satisfies Record<keyof DescribedSurrenderPet, true>;
+
+const SURRENDER_PET_FIELDS = {
+  ...DESCRIBED_PET_FIELDS,
+  pet_id: true,
+  create: true,
+  reason: true,
+  urgency: true,
+  notes: true,
+  custom_data: true,
+} as const satisfies Record<AnyKey<SurrenderPetInput>, true>;
+
+function checkApplication(input: unknown, type: PersonType): void {
+  const application = requireRecord(input, "Person application");
+  rejectUnknownKeys(
+    application,
+    APPLICATION_FIELDS,
+    "person application field",
+  );
   if (type !== "adopter" && type !== "foster") {
-    throw new Error(
-      'Person application can only be provided when type is "adopter" or "foster"',
+    throw new PawPlacerInputError(
+      'Person application can only be sent when type is "adopter" or "foster".',
     );
   }
-  const petIds = Array.isArray(application.pet_ids)
-    ? application.pet_ids.map((id) => (typeof id === "string" ? id.trim().toLowerCase() : ""))
-    : null;
-  if (!petIds || petIds.some((id) => !UUID_PATTERN.test(id))) {
-    throw new Error("Person application pet_ids must be an array of UUIDs");
+  const petIds = application.pet_ids;
+  if (
+    !Array.isArray(petIds) ||
+    petIds.some((id) => typeof id !== "string" || !UUID_PATTERN.test(id))
+  ) {
+    throw new PawPlacerInputError(
+      "Person application pet_ids must be a list of pet UUIDs.",
+    );
   }
   if (petIds.length === 0) {
-    throw new Error("Person application must include at least one pet_id");
-  }
-  if (new Set(petIds).size !== petIds.length) {
-    throw new Error("Person application pet_ids must be unique");
-  }
-  const key = options?.idempotencyKey;
-  if (key === false) {
-    throw new Error("Person applications require an idempotency key");
-  }
-  if (typeof key === "string" && !UUID_PATTERN.test(key)) {
-    throw new Error("Person application idempotencyKey must be a UUID");
-  }
-  const result: Record<string, unknown> = { pet_ids: petIds };
-  assignDefined(result, {
-    terms_accepted: optionalBoolean(application.terms_accepted, "Person application", "terms_accepted"),
-    template_id: optionalString(
-      application.template_id,
-      "Person application",
-      "template_id",
-    ),
-    external_user_id: optionalString(
-      application.external_user_id,
-      "Person application",
-      "external_user_id",
-    ),
-  });
-  return result;
-}
-
-function normalizeSurrenderPet(
-  item: SurrenderPetCreateInput,
-  index: number,
-): Record<string, unknown> {
-  const label = `Surrender pet at index ${index}`;
-  if (!isRecord(item)) {
-    throw new Error(`${label} must be an object`);
-  }
-  const link: Record<string, unknown> = {};
-  assignDefined(link, {
-    pet_id: optionalString(item.pet_id, label, "pet_id"),
-    reason: optionalString(item.reason, label, "reason"),
-    urgency: optionalString(item.urgency, label, "urgency"),
-    notes: optionalString(item.notes, label, "notes"),
-    custom_data: optionalRecord(item.custom_data, label, "custom_data"),
-  });
-  if (!link.pet_id && item.create == null) {
-    throw new Error(`${label} must include pet_id or create`);
-  }
-  if (link.pet_id && item.create != null) {
-    throw new Error(`${label} cannot include both pet_id and create`);
-  }
-  if (item.create != null) link.create = preparePetCreate(item.create as PetCreateInput);
-  return link;
-}
-
-export class PeopleApi {
-  constructor(private requests: RequestManager) {}
-
-  /** List adopters, fosters, surrenders, or volunteers. `type` is required. */
-  async list(params: PersonListParams): Promise<PersonListResponse> {
-    assertPersonType(params?.type, "Person");
-    const searchParams = buildSearchParams(params);
-    const response = await this.requests.get("api/people", {
-      searchParams,
-      cacheKey: `people:list:${searchParams}`,
-    });
-    return validatePersonListResponse(response);
-  }
-
-  /**
-   * Iterate every person matching `params`. `params.limit` is the page size
-   * (default 100), not a cap on the total.
-   */
-  listAll(params: Omit<PersonListParams, "offset">): AsyncGenerator<Person> {
-    return paginate((page) => this.list(page), params);
-  }
-
-  /** Fetch a single adopter, foster, surrender, or volunteer by ID. */
-  async get(
-    id: string,
-    type: PersonType,
-    options?: { forceRefresh?: boolean },
-  ): Promise<Person> {
-    const personId = requireId(id, "Person");
-    assertPersonType(type, "Person");
-    const response = await this.requests.get(
-      `api/people/${encodeURIComponent(personId)}`,
-      {
-        searchParams: new URLSearchParams({ type }),
-        cacheKey: `people:get:${type}:${personId}`,
-        forceRefresh: options?.forceRefresh,
-      },
+    throw new PawPlacerInputError(
+      "Person application must include at least one pet_id.",
     );
-    return validatePerson(response);
+  }
+  if (
+    new Set(petIds.map((id: string) => id.toLowerCase())).size !== petIds.length
+  ) {
+    throw new PawPlacerInputError("Person application pet_ids must be unique.");
+  }
+}
+
+function checkSurrenderPets(pets: unknown): void {
+  if (!Array.isArray(pets) || pets.length === 0) {
+    throw new PawPlacerInputError(
+      "Surrender pets must be a list of at least one pet.",
+    );
+  }
+  pets.forEach((input, index) => {
+    const label = `Surrender pet at index ${index}`;
+    const item = requireRecord(input, label);
+    rejectUnknownKeys(item, SURRENDER_PET_FIELDS, "surrender pet field");
+    const linked = !isBlank(item.pet_id);
+    const created = item.create != null;
+    const described = Object.keys(DESCRIBED_PET_FIELDS).filter(
+      (key) => item[key] != null,
+    );
+    if (linked && created) {
+      throw new PawPlacerInputError(
+        `${label} takes pet_id or create, not both.`,
+      );
+    }
+    if ((linked || created) && described.length) {
+      throw new PawPlacerInputError(
+        `${label} describes the pet (${described.join(", ")}) beside ${linked ? "pet_id" : "create"}. Put the pet's fields inside create, or leave out pet_id to describe a pet for staff to review.`,
+      );
+    }
+    if (created) checkPetInput(item.create, `${label} create`);
+    if (!linked && !created && isBlank(item.name) && isBlank(item.species)) {
+      throw new PawPlacerInputError(
+        `${label} needs pet_id, create, or a name or species to describe the pet.`,
+      );
+    }
+  });
+}
+
+function checkPersonInput(input: unknown): JsonRecord {
+  const person = requireRecord(input, "Person");
+  assertPersonType(person.type, "Person");
+  requireFields(person, ["name"], "Person");
+  if (person.application != null) {
+    if (person.pets != null) {
+      throw new PawPlacerInputError(
+        "Person application and surrender pets can't be sent together.",
+      );
+    }
+    if (person.tags != null) {
+      throw new PawPlacerInputError(
+        "Person tags can't be sent with an application.",
+      );
+    }
+    checkApplication(person.application, person.type);
+  }
+  if (person.pets != null) {
+    if (person.type !== "surrender") {
+      throw new PawPlacerInputError(
+        'Person pets can only be sent when type is "surrender".',
+      );
+    }
+    checkSurrenderPets(person.pets);
+  }
+  return person;
+}
+
+/** Adopters, fosters, surrenders, and volunteers, and their forms. Reach it as `pawplacer.people`. */
+export class PeopleApi {
+  constructor(private transport: Transport) {}
+
+  /** One page of people, newest first: every type, or the `type`s you pass. */
+  async list(
+    params?: PersonListParams,
+    options?: ReadOptions,
+  ): Promise<PaginatedResponse<Person>> {
+    checkListParams(params, PERSON_LIST_PARAMS, "people.list", [
+      "type",
+      "status",
+    ]);
+    for (const type of [params?.type ?? []].flat()) {
+      assertPersonType(type, "people.list");
+    }
+    checkOptions(options, READ_OPTIONS, "people.list");
+    return this.transport.request({
+      method: "GET",
+      path: "/api/people",
+      query: buildSearchParams(params),
+      parse: validatePersonPage,
+      options,
+    });
   }
 
   /**
-   * Create an adopter, foster, surrender, or volunteer. Sends an idempotency
-   * key by default so retries are safe.
+   * Every person matching `params`, each once, fetching pages by cursor as
+   * you iterate, so people added or changed while it runs can't make it skip
+   * or repeat one. `params.limit` is the page size (default 100), not a cap
+   * on the total.
+   */
+  listAll(
+    params?: Omit<PersonListParams, "offset" | "cursor">,
+    options?: ReadOptions,
+  ): AsyncGenerator<Person> {
+    checkListParams(params, PERSON_LIST_PARAMS, "people.listAll", [
+      "type",
+      "status",
+    ]);
+    return paginate(
+      "people.listAll",
+      (page) => this.list(page, options),
+      params,
+    );
+  }
+
+  /** One adopter, foster, surrender, or volunteer, by ID. */
+  async get(id: string, options?: ReadOptions): Promise<Person> {
+    if (typeof options === "string") {
+      throw new PawPlacerInputError(
+        "people.get takes no type in 3.0: pass only the person's ID.",
+      );
+    }
+    checkOptions(options, READ_OPTIONS, "people.get");
+    return this.transport.request({
+      method: "GET",
+      path: `/api/people/${encodeURIComponent(requireId(id, "Person"))}`,
+      parse: validatePerson,
+      options,
+    });
+  }
+
+  /**
+   * Creates an adopter, foster, surrender, or volunteer and returns them.
    *
-   * - `application` (adopter/foster) submits a pending application for 1-5 pets.
-   * - `pets` (surrender) links existing pets or creates new ones in the same transaction.
+   * - An adopter or foster `application` submits a pending application for
+   *   the pets in `pet_ids`. Pass the submission's own `idempotencyKey` so a
+   *   resent submission returns the first application instead of a second.
+   * - A surrender's `pets` links existing pets, creates new ones, or
+   *   describes pets for staff to review, in the same transaction.
    */
   async create(
-    data: PersonCreateInput,
+    person: PersonInput,
     options?: WriteOptions,
-  ): Promise<Person> {
-    if (!isRecord(data)) {
-      throw new Error("Person create payload must be an object");
-    }
-    assertPersonType(data.type, "Person");
-    if (data.application != null && data.pets != null) {
-      throw new Error(
-        "Person application and surrender pets cannot be provided together",
-      );
-    }
-    if (data.application != null && data.tags != null) {
-      throw new Error("Person tags cannot be sent with an application");
-    }
-    if (data.pets != null && data.type !== "surrender") {
-      throw new Error(
-        'Person pets can only be provided when type is "surrender"',
-      );
-    }
-
-    if (data.pets != null && (!Array.isArray(data.pets) || data.pets.length === 0)) {
-      throw new Error("Surrender pets must be a non-empty array");
-    }
-    const json: Record<string, unknown> = {
-      type: data.type,
-      name: requireString(data.name, "Person", "name"),
-    };
-    assignDefined(json, {
-      email: optionalString(data.email, "Person", "email"),
-      phone: optionalString(data.phone, "Person", "phone"),
-      address: optionalString(data.address, "Person", "address"),
-      status: optionalString(data.status, "Person", "status"),
-      custom_field_data: optionalRecord(
-        data.custom_field_data,
-        "Person",
-        "custom_field_data",
-      ),
-      capacity: optionalNumber(data.capacity, "Person", "capacity"),
-      skills: optionalStringArray(data.skills, "Person", "skills"),
-      interests: optionalStringArray(data.interests, "Person", "interests"),
-      preferred_roles: optionalStringArray(
-        data.preferred_roles,
-        "Person",
-        "preferred_roles",
-      ),
-      languages: optionalStringArray(data.languages, "Person", "languages"),
-      tags: optionalStringArray(data.tags, "Person", "tags"),
-      application:
-        data.application != null
-          ? normalizeApplication(data.application, data.type, options)
-          : undefined,
-      pets: data.pets?.map(normalizeSurrenderPet),
+  ): Promise<PersonCreateResult> {
+    checkOptions(options, WRITE_OPTIONS, "people.create");
+    return this.transport.request({
+      method: "POST",
+      path: "/api/people",
+      body: checkPersonInput(person),
+      parse: validatePersonCreateResult,
+      options,
     });
-
-    const person = validatePerson(
-      await this.requests.post("api/people", {
-        json,
-        ...options,
-      }),
-    );
-    this.requests.invalidate("people:list:");
-    if (data.pets) this.requests.invalidate(CACHED_PET_READS);
-    return person;
   }
 
-  async getForm(type: PersonType): Promise<PersonForm> {
-    assertPersonType(type, "Person");
-    const response = await this.requests.get("api/people/custom-fields", {
-      searchParams: new URLSearchParams({ type }),
-      cacheKey: `people:form:${type}`,
+  /** The form for one person type, with its fields in order and, for adopters and fosters, its application settings. */
+  async getForm(type: PersonType, options?: ReadOptions): Promise<PersonForm> {
+    checkOptions(options, READ_OPTIONS, "people.getForm");
+    assertPersonType(type, "people.getForm");
+    return this.transport.request({
+      method: "GET",
+      path: "/api/people/custom-fields",
+      query: new URLSearchParams({ type }),
+      parse: validatePersonForm,
+      options,
     });
-    return validatePersonForm(response);
   }
 }

@@ -1,254 +1,236 @@
 import {
-  assignDefined,
-  buildSearchParams,
-  isRecord,
-  optionalBoolean,
-  optionalRecord,
-  optionalString,
-  optionalStringArray,
-  paginate,
+  PawPlacerInputError,
+  PawPlacerResponseValidationError,
+} from "../errors";
+import {
+  checkListParams,
+  checkOptions,
+  READ_OPTIONS,
+  requireFields,
   requireId,
-} from "../internal";
-import { PawPlacerResponseValidationError, PawPlacerStaleUpdateError } from "../errors";
-import type { RequestManager } from "../request-manager";
+  requireRecord,
+  UUID_PATTERN,
+  WRITE_OPTIONS,
+} from "../input";
+import { buildSearchParams, type JsonRecord } from "../internal";
+import { paginate } from "../paginate";
+import { responseMeta } from "../response-meta";
+import type { Transport } from "../transport";
 import type {
+  PaginatedResponse,
   Pet,
-  PetCreateInput,
+  PetChanges,
   PetForm,
-  PetFormRecord,
+  PetGetOptions,
+  PetInput,
   PetListParams,
-  PetListResponse,
-  PetUpdateInput,
   PetUpdateOptions,
+  ReadOptions,
   WriteOptions,
 } from "../types";
-import {
-  validatePet,
-  validatePetForm,
-  validatePetListResponse,
-} from "../validation";
+import { validatePet, validatePetForm, validatePetPage } from "../validation";
 
-const REQUIRED_FIELDS = [
+const REQUIRED_PET_FIELDS = [
   "name",
   "species",
-  "age_category",
   "sex",
+  "age_category",
   "status",
-] as const satisfies ReadonlyArray<keyof PetCreateInput>;
+] as const;
 
-export const CACHED_PET_READS = /^pets:(get|list):/;
+const NOT_CLEARABLE = ["visible_to_adopters", "template_id"] as const;
 
-const STRING_FIELDS = [
-  "alternative_names",
-  "hold_until",
-  "size",
-  "health",
-  "age_years",
-  "age_months",
-  "age_birthday",
-  "description",
-  "microchip_id",
-  "coat_length",
-  "custom_id",
-  "custom_status_id",
-  "intake_date",
-  "location_found",
-  "outcome_date",
-  "primary_veterinarian_id",
-  "reason_for_surrender",
-  "status_change_notes",
-  "template_id",
-  "weight",
-] as const satisfies ReadonlyArray<keyof PetCreateInput>;
+const PET_LIST_PARAMS = {
+  status: true,
+  species: true,
+  search: true,
+  updatedSince: true,
+  publicOnly: true,
+  limit: true,
+  offset: true,
+  cursor: true,
+} as const satisfies Record<keyof PetListParams, true>;
 
-const STRING_ARRAY_FIELDS = [
-  "breed",
-  "color",
-  "good_with",
-  "bad_with",
-  "temperaments",
-  "image_urls",
-  "special_needs",
-  "tags",
-] as const satisfies ReadonlyArray<keyof PetCreateInput>;
+const PET_GET_OPTIONS = {
+  ...READ_OPTIONS,
+  includeInternal: true,
+  publicOnly: true,
+} as const satisfies Record<keyof PetGetOptions, true>;
 
-function adoptionFeeText(value: unknown): unknown {
-  if (typeof value === "number" && Number.isFinite(value)) return value.toString();
-  if (value == null || typeof value === "string") return value;
-  throw new Error("Pet adoption_fee must be a finite number or string");
-}
+const PET_UPDATE_OPTIONS = {
+  ...WRITE_OPTIONS,
+  expectedUpdatedAt: true,
+} as const satisfies Record<keyof PetUpdateOptions, true>;
 
-function textField(
-  value: unknown,
-  field: string,
-  mode: "create" | "update",
-): string | undefined {
-  const normalized = optionalString(value, "Pet", field);
-  if (normalized === undefined && mode === "update" && typeof value === "string") {
-    return "";
+function requirePublicOnly<T>(result: T, requested: boolean | undefined): T {
+  if (requested && !responseMeta(result)?.publicOnly) {
+    throw new PawPlacerResponseValidationError(
+      "The PawPlacer API didn't apply publicOnly, so the SDK didn't return its response. It may be an older server.",
+      { requestId: responseMeta(result)?.requestId },
+    );
   }
-  return normalized;
-}
-
-function normalizePetPayload(
-  data: unknown,
-  mode: "create" | "update",
-): Record<string, unknown> {
-  if (!isRecord(data)) {
-    throw new Error(`Pet ${mode} payload must be an object`);
-  }
-  const payload: Record<string, unknown> = {};
-
-  for (const field of REQUIRED_FIELDS) {
-    payload[field] = optionalString(data[field], "Pet", field);
-  }
-  const missing = REQUIRED_FIELDS.filter(
-    (field) =>
-      payload[field] === undefined && (mode === "create" || typeof data[field] === "string"),
-  );
-  if (missing.length && mode === "create") {
-    throw new Error(`Pet is missing required fields: ${missing.join(", ")}`);
-  }
-  if (missing.length) {
-    throw new Error(`Pet required fields can't be cleared: ${missing.join(", ")}`);
-  }
-  for (const field of STRING_FIELDS) {
-    payload[field] = textField(data[field], field, mode);
-  }
-  for (const field of STRING_ARRAY_FIELDS) {
-    payload[field] = optionalStringArray(data[field], "Pet", field);
-  }
-  payload.adoption_fee = textField(adoptionFeeText(data.adoption_fee), "adoption_fee", mode);
-  payload.spayed = optionalBoolean(data.spayed, "Pet", "spayed");
-  payload.show_public = optionalBoolean(data.show_public, "Pet", "show_public");
-  payload.custom_field_data = optionalRecord(
-    data.custom_field_data,
-    "Pet",
-    "custom_field_data",
-  );
-
-  const unknownFields = Object.keys(data).filter((key) => !Object.hasOwn(payload, key));
-  if (unknownFields.length) {
-    throw new Error(`Unknown pet fields: ${unknownFields.join(", ")}`);
-  }
-
-  const result: Record<string, unknown> = {};
-  assignDefined(result, payload);
   return result;
 }
 
-export function preparePetCreate(input: PetCreateInput): PetCreateInput {
-  const payload = normalizePetPayload(input, "create");
-  payload.show_public ??= false;
-  return payload as unknown as PetCreateInput;
+function expectedTimestamp(value: unknown): string | undefined {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new PawPlacerInputError(
+        "pets.update expectedUpdatedAt must be a valid date.",
+      );
+    }
+    return value.toISOString();
+  }
+  if (value !== undefined && typeof value !== "string") {
+    throw new PawPlacerInputError(
+      "pets.update expectedUpdatedAt must be a string or a Date.",
+    );
+  }
+  return value?.trim() || undefined;
 }
 
+export function checkPetInput(input: unknown, label = "Pet"): JsonRecord {
+  const pet = requireRecord(input, label);
+  requireFields(pet, REQUIRED_PET_FIELDS, label);
+  return pet;
+}
+
+function checkPetChanges(input: unknown): JsonRecord {
+  const changes = requireRecord(input, "Pet changes");
+  const uncleared = NOT_CLEARABLE.filter((field) => changes[field] === null);
+  if (uncleared.length) {
+    throw new PawPlacerInputError(
+      `Pet fields can't be cleared: ${uncleared.join(", ")}.`,
+    );
+  }
+  if (Object.values(changes).every((value) => value === undefined)) {
+    throw new PawPlacerInputError(
+      "Pet changes must include at least one field.",
+    );
+  }
+  return changes;
+}
+
+/** Pets: list, read, create, update, and the pet form. Reach it as `pawplacer.pets`. */
 export class PetsApi {
-  constructor(private requests: RequestManager) {}
+  constructor(private transport: Transport) {}
 
-  /** List pets with optional filters. Returns one page of results. */
-  async list(params?: PetListParams): Promise<PetListResponse> {
-    const searchParams = buildSearchParams(params);
-    return validatePetListResponse(
-      await this.requests.get("api/pets", { searchParams, cacheKey: `pets:list:${searchParams}` }),
-    );
+  /** One page of pets, newest first. */
+  async list(
+    params?: PetListParams,
+    options?: ReadOptions,
+  ): Promise<PaginatedResponse<Pet>> {
+    checkListParams(params, PET_LIST_PARAMS, "pets.list", [
+      "status",
+      "species",
+    ]);
+    checkOptions(options, READ_OPTIONS, "pets.list");
+    const page = await this.transport.request({
+      method: "GET",
+      path: "/api/pets",
+      query: buildSearchParams(params),
+      parse: validatePetPage,
+      options,
+    });
+    return requirePublicOnly(page, params?.publicOnly);
   }
 
   /**
-   * Iterate every pet matching `params`. `params.limit` is the page size
-   * (default 100), not a cap on the total.
-   *
-   * ```ts
-   * for await (const pet of pawplacer.pets.listAll({ status: "available" })) { ... }
-   * ```
+   * Every pet matching `params`, each once, fetching pages by cursor as you
+   * iterate, so pets created or changed while it runs can't make it skip or
+   * repeat one. `params.limit` is the page size (default 100), not a cap on
+   * the total.
    */
-  listAll(params?: Omit<PetListParams, "offset">): AsyncGenerator<Pet> {
-    return paginate((page) => this.list(page), params);
+  listAll(
+    params?: Omit<PetListParams, "offset" | "cursor">,
+    options?: ReadOptions,
+  ): AsyncGenerator<Pet> {
+    checkListParams(params, PET_LIST_PARAMS, "pets.listAll", [
+      "status",
+      "species",
+    ]);
+    return paginate("pets.listAll", (page) => this.list(page, options), params);
   }
 
-  /** Fetch a single pet by PawPlacer pet UUID or `custom_id`. */
-  async get(
-    idOrCustomId: string,
-    options?: { forceRefresh?: boolean; includeInternal?: boolean },
-  ): Promise<Pet> {
+  /** One pet, by its PawPlacer UUID or your `custom_id`. */
+  async get(idOrCustomId: string, options?: PetGetOptions): Promise<Pet> {
+    checkOptions(options, PET_GET_OPTIONS, "pets.get");
     const identifier = requireId(idOrCustomId, "Pet");
-    const internal = options?.includeInternal === true;
-    const response = await this.requests.get(
-      `api/pets/${encodeURIComponent(identifier)}`,
-      {
-        cacheKey: `pets:get:${identifier}`,
-        cache: internal ? false : undefined,
-        forceRefresh: options?.forceRefresh,
-        searchParams: internal ? new URLSearchParams({ include_internal: "true" }) : undefined,
-      },
-    );
-    return validatePet(response);
+    const { includeInternal, publicOnly, ...readOptions } = options ?? {};
+    const pet = await this.transport.request({
+      method: "GET",
+      path: `/api/pets/${encodeURIComponent(identifier)}`,
+      query: buildSearchParams({
+        includeInternal: includeInternal || undefined,
+        publicOnly: publicOnly || undefined,
+      }),
+      parse: validatePet,
+      options: readOptions,
+    });
+    return requirePublicOnly(pet, publicOnly);
   }
 
-  /** Create a pet. Sends an idempotency key by default so retries are safe. */
-  async create(data: PetCreateInput, options?: WriteOptions): Promise<Pet> {
-    const pet = validatePet(
-      await this.requests.post("api/pets", { json: preparePetCreate(data), ...options }),
-    );
-    this.requests.invalidate("pets:list:");
-    return pet;
+  /** Creates a pet and returns it. New pets start hidden from adopters. */
+  async create(pet: PetInput, options?: WriteOptions): Promise<Pet> {
+    checkOptions(options, WRITE_OPTIONS, "pets.create");
+    return this.transport.request({
+      method: "POST",
+      path: "/api/pets",
+      body: checkPetInput(pet),
+      parse: validatePet,
+      options,
+    });
   }
 
   /**
-   * Update a pet by PawPlacer pet UUID or `custom_id`. Send only the fields
-   * that changed. Sends an idempotency key by default so retries are safe.
+   * Updates a pet, by its PawPlacer UUID or your `custom_id`, and returns it.
+   * The API applies only the keys whose value differs from the pet's, so you
+   * can send back a pet you read with one field changed. `null` clears an
+   * optional field.
    */
   async update(
     idOrCustomId: string,
-    data: PetUpdateInput,
+    changes: PetChanges,
     options?: PetUpdateOptions,
   ): Promise<Pet> {
+    checkOptions(options, PET_UPDATE_OPTIONS, "pets.update");
     const identifier = requireId(idOrCustomId, "Pet");
-    const json = normalizePetPayload(data, "update");
-    if (Object.keys(json).length === 0) {
-      throw new Error("Pet update payload must include at least one field");
-    }
     const { expectedUpdatedAt, ...writeOptions } = options ?? {};
-    const expected = optionalString(
-      expectedUpdatedAt,
-      "Pet",
-      "expectedUpdatedAt",
-    );
-    const pet = validatePet(
-      await this.requests
-        .patch(`api/pets/${encodeURIComponent(identifier)}`, {
-          json,
-          ...writeOptions,
-          ...(expected ? { headers: { "X-Expected-Updated-At": expected } } : {}),
-        })
-        .catch((error: unknown) => {
-          if (error instanceof PawPlacerStaleUpdateError) {
-            this.requests.invalidate(CACHED_PET_READS);
-          }
-          throw error;
-        }),
-    );
-    this.requests.invalidate(CACHED_PET_READS);
-    return pet;
+    const expected = expectedTimestamp(expectedUpdatedAt);
+    return this.transport.request({
+      method: "PATCH",
+      path: `/api/pets/${encodeURIComponent(identifier)}`,
+      body: checkPetChanges(changes),
+      headers: expected ? { "X-Expected-Updated-At": expected } : undefined,
+      parse: validatePet,
+      options: writeOptions,
+    });
   }
 
-  /** Fetch the default form or the assigned form for a pet UUID or custom_id. */
-  async getForm(): Promise<PetForm>;
-  async getForm(idOrCustomId: string): Promise<PetForm & { record: PetFormRecord }>;
-  async getForm(idOrCustomId?: string): Promise<PetForm> {
-    if (idOrCustomId === undefined) {
-      return validatePetForm(
-        await this.requests.get("api/pets/custom-fields", { cacheKey: "pets:form" }),
-      );
+  /**
+   * A pet form: the workspace's name and every field, in order, with its
+   * key, label, type, whether it's required, and its options. Without an
+   * argument it's the default pet form; pass a pet's `template_id` for the
+   * form that pet uses.
+   */
+  async getForm(templateId?: string, options?: ReadOptions): Promise<PetForm> {
+    checkOptions(options, READ_OPTIONS, "pets.getForm");
+    let query: URLSearchParams | undefined;
+    if (templateId !== undefined) {
+      const id = requireId(templateId, "pets.getForm template");
+      if (!UUID_PATTERN.test(id)) {
+        throw new PawPlacerInputError(
+          "pets.getForm takes a form's template ID, such as a pet's template_id, not a pet ID.",
+        );
+      }
+      query = new URLSearchParams({ template: id });
     }
-    const response = await this.requests.get("api/pets/custom-fields", {
-      cache: false,
-      searchParams: new URLSearchParams({ pet: requireId(idOrCustomId, "Pet") }),
+    return this.transport.request({
+      method: "GET",
+      path: "/api/pets/custom-fields",
+      query,
+      parse: validatePetForm,
+      options,
     });
-    const form = validatePetForm(response);
-    if (!form.record) {
-      throw new PawPlacerResponseValidationError("pet form response.record must be an object", response);
-    }
-    return form;
   }
 }

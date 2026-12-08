@@ -1,28 +1,5 @@
-# Security Policy
+# Security
 
-## Supported Versions
+If you find a security problem in `pawplacer-sdk`, email contact@pawplacer.com instead of opening a GitHub issue. Tell us the version you used, what you found, and how to reproduce it. We'll reply to confirm we have it and fix it before it's made public. Fixes ship in the latest version.
 
-Security fixes are applied to the latest published version of `pawplacer-sdk`.
-
-## Reporting a Vulnerability
-
-Please do not open public GitHub issues for suspected security vulnerabilities.
-
-Email security reports to:
-
-```text
-contact@pawplacer.com
-```
-
-Include:
-
-- A description of the issue
-- Steps to reproduce, if available
-- Affected versions
-- Any relevant logs, payloads, or proof of concept details
-
-We will acknowledge valid reports as soon as practical and coordinate a fix before public disclosure.
-
-## API Keys
-
-The SDK is intended for server-side use. Do not ship PawPlacer API keys in browser bundles, mobile apps, or other public clients.
+The SDK runs only on a server. Keep your API key in `PAWPLACER_API_KEY` on that server, and never commit it or put it in a browser bundle or mobile app. If a key leaks, revoke it in **Settings > SDK/API** and create a new one.

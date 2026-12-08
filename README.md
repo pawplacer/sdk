@@ -1,8 +1,6 @@
 # PawPlacer SDK
 
-TypeScript/JavaScript client for the PawPlacer API. Runs on the server (Node 22.12 or newer).
-
-Upgrading from 1.x? See the [2.0.0 changelog](./CHANGELOG.md#200---2026-11-25).
+The TypeScript client for the PawPlacer API: pets, people, applications, forms, adoption fees, and contracts. It runs on your server (Node.js, Bun, Deno, and edge runtimes such as Vercel Edge and Cloudflare Workers) and refuses to run in a browser or a Web Worker, so your API key stays secret. It has no dependencies.
 
 ## Install
 
@@ -10,427 +8,484 @@ Upgrading from 1.x? See the [2.0.0 changelog](./CHANGELOG.md#200---2026-11-25).
 npm install pawplacer-sdk
 ```
 
-## Setup
+It needs Node.js 22.12 or newer.
 
-Create an API key in PawPlacer under **Settings > SDK/API**. Use a `read` key for websites and dashboards, and a separate `write` key for jobs that create or update records.
+## Quick start
 
-Put the key in `PAWPLACER_API_KEY` on your server and create one client per process:
+Create an API key in PawPlacer under **Settings > SDK/API** and put it in `PAWPLACER_API_KEY` on your server. A **Read only** key is enough for a site that only lists pets. A site that takes applications, and any job that changes records, needs a **Write + read** key. Create one client per process and reuse it:
 
-```typescript
+```ts
 import { PawPlacerClient } from "pawplacer-sdk";
 
-export const pawplacer = new PawPlacerClient();
+const pawplacer = new PawPlacerClient();
+
+const { data, total } = await pawplacer.pets.list({ publicOnly: true });
+
+console.log(`${total} pets are looking for a home`);
+for (const pet of data) {
+  console.log(pet.name, pet.photos?.[0] ?? "");
+}
 ```
 
-Pass `apiKey` if the key lives somewhere else. The client throws if it's constructed in a browser, because that would expose your key. Browser code should call your own backend route instead (see [examples](#examples)).
+## Public adoption pages
+
+For anything adopters see, pass `publicOnly: true` to `pets.list` and `pets.get`. You get only the pets your PawPlacer adoption pages list (a public status, **Visible to adopters** on, and not sample data), `total` counts only those, and `pets.get` answers 404 `pet_not_found` for any other pet. The filter runs in the API, and the SDK throws if the API didn't apply it.
+
+It filters pets, not fields: a listed pet still has staff fields such as `intake_date`, so choose the fields you publish. Values are stable keys such as `x_small`; `label(form, key, value)` gives the text to show, from the form's option labels:
+
+```ts
+import { label, PawPlacerClient } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+const form = await pawplacer.pets.getForm();
+
+const { data } = await pawplacer.pets.list({ publicOnly: true, limit: 12 });
+for (const pet of data) {
+  const facts = [
+    label(form, "species", pet.species),
+    label(form, "size", pet.size),
+    label(form, "good_with", pet.good_with),
+  ];
+  console.log(pet.name, facts.filter(Boolean).join(" · "));
+}
+```
+
+`label(form, "size", "x_small")` gives `"Extra Small"`, and `label(form, "good_with", ["kids", "first_time_owners"])` gives `"Kids, First-Time Owners"`. Lists are joined with commas, yes/no fields give `"Yes"` or `"No"`, an empty value gives `null`, and a value that matches no option, such as one your staff added, comes back unchanged.
+
+[`examples/adoption-site.ts`](./examples/adoption-site.ts) is a complete adoption site backend on `node:http`: a cached pet listing, profiles, the application form with its terms, and applications, with every PawPlacer error mapped to a status for the browser.
+
+New workspaces can start with sample pets and people. Responses include them while sample data is active, `responseMeta(result)?.sampleData` is `true`, and sample pets have `is_sample: true`; `publicOnly` leaves them out. Keep or clear the sample data in **Settings > Danger Zone** before pointing a website at the workspace.
+
+## Records and values
+
+Every field is one key in one shape, the same when you read it and when you write it. Your workspace's own fields are plain keys beside the built-in ones, typed `unknown`; `pets.getForm()` and `people.getForm(type)` list every key.
+
+- Unset text, dates, and choices are `null`, and unset lists are `[]`.
+- A field a form hides isn't part of the record, and internal-only fields come back only from `pets.get(id, { includeInternal: true })` with a key allowed to read them, so the types mark form fields optional.
+- A pet saved before `name`, `species`, `sex`, `age_category`, and `status` were required can read `null` for them. You can send that `null` back unchanged, but a write can't clear one that has a value.
+- The SDK's input types take keys. The HTTP API and the CLI also accept labels (`"Extra Small"`), numbers as strings, and `"true"` or `"false"`.
+
+| Key                     | Values                                                                                                                                                                                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `species`               | `dog`, `cat`, `rabbit`, `horse`, `small_furry`, `bird`, `barnyard`, `reptile`, `scales_fins_other`, `invertebrate`                                                                                                                                                          |
+| `sex`                   | `male`, `female`, `unknown`                                                                                                                                                                                                                                                 |
+| `age_category`          | `baby`, `young`, `adult`, `senior`                                                                                                                                                                                                                                          |
+| `size`                  | `x_small`, `small`, `medium`, `large`, `x_large`                                                                                                                                                                                                                            |
+| `health`                | `unknown`, `poor`, `good`, `great`                                                                                                                                                                                                                                          |
+| `good_with`, `bad_with` | `active_lifestyle`, `cats`, `disabled_mental`, `disabled_physical`, `dogs`, `families`, `first_time_owners`, `frequent_travelers`, `house_trained`, `kids`, `other_pets`, `outdoors_living`, `sedentary_lifestyle`, `seniors`, `small_apartments`, and any your staff added |
+| `temperaments`          | `affectionate`, `playful`, `shy`, `social`, the rest of `PET_TEMPERAMENTS`, and any your staff added                                                                                                                                                                        |
+| `status`                | `available`, `hold`, `medical_treatment`, `returned_to_owner`, the rest of your statuses, and keys starting with `custom_` for the ones you created; the status field's `options` list every one, and mark those a write can't set `settable: false`                        |
+| Person `type`           | `adopter`, `foster`, `surrender`, `volunteer`                                                                                                                                                                                                                               |
+| Person `status`         | `pending`, `active`, `training`, `inactive`, `denied`, `suspended`, `blocked`                                                                                                                                                                                               |
+
+The fixed lists are exported as `PET_SPECIES`, `PET_SEXES`, `PET_AGE_CATEGORIES`, `PET_SIZES`, `PET_HEALTH`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_TYPES`, `PERSON_STATUSES`, `SURRENDER_URGENCIES`, and `FORM_FIELD_TYPES`.
 
 ## Pets
 
 ### List
 
-```typescript
-const result = await pawplacer.pets.list({
-  status: "available",
-  species: "dog",
-  limit: 12,
-});
+`pets.list` returns one page, newest first. It filters by `status` and `species` (one value or several), `search` (name, breed, and description), `updatedSince` (a `Date` or ISO-8601 string), and `publicOnly`, with `limit` (1-100, default 20). Pass `offset` for page numbers, or the page's `nextCursor` as `cursor` to get the page after it. Each page has `data`, `total`, `limit`, `offset`, `hasMore`, and `nextCursor`, which is `null` on the last page.
 
-result.data; // Pet[]
-result.total; // matching pets across all pages
-result.hasMore; // true if there's another page
-```
+`pets.listAll` goes through every page by cursor as you iterate, so pets added or changed while it runs can't make it skip or repeat one; its `limit` is the page size:
 
-Filters: `status`, `species`, `search` (name, breed, and description), `updated_since` (ISO-8601), `limit` (1-100, default 20), and `offset`. Pets come back newest first.
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
 
-`pets.list` and `pets.get` return every pet that isn't deleted, including private ones (`show_public: false`). Filter before showing pets on a public site.
+const pawplacer = new PawPlacerClient();
 
-To go through every page, use `listAll`. Its `limit` is the page size (default 100), not a cap on the total:
-
-```typescript
-for await (const pet of pawplacer.pets.listAll({ status: "available" })) {
-  console.log(pet.name);
+const pets = pawplacer.pets.listAll({ status: ["available", "hold"] });
+for await (const pet of pets) {
+  console.log(pet.custom_id ?? pet.id, pet.name, pet.status);
 }
 ```
-
-A pet's `status` comes back as its display label, such as `"Available"` or `"Medical Treatment"`. Filters and writes accept either the name (`"available"`) or the label.
 
 ### Get
 
-```typescript
-const pet = await pawplacer.pets.get("550e8400-e29b-41d4-a716-446655440001");
-const sameShelterPet = await pawplacer.pets.get("DOG-2026-001");
-```
+`pets.get` takes the pet's UUID or your `custom_id`. `includeInternal` adds the fields staff marked internal-only, for a key with **Read internal pet fields**:
 
-`get` takes the PawPlacer pet UUID or the `custom_id` you assigned.
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+const max = await pawplacer.pets.get("DOG-2026-001", { includeInternal: true });
+
+console.log(max.name, max.microchip_id ?? "no microchip on file");
+```
 
 ### Create
 
-```typescript
-const pet = await pawplacer.pets.create({
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+const max = await pawplacer.pets.create({
   name: "Max",
   species: "dog",
-  age_category: "young",
   sex: "male",
+  age_category: "young",
+  birthday: "2025-03-14",
+  breed: ["Labrador Retriever"],
+  size: "large",
+  spayed: true,
   status: "available",
+  custom_id: "DOG-2026-001",
+  visible_to_adopters: true,
 });
+
+console.log(`Created ${max.name} (${max.id})`);
 ```
 
-Those five fields are always required. The workspace's pet form can require more, and `pets.getForm()` lists them: every field it reports as `required` that isn't `hidden` must be sent too (see [Pet form](#pet-form)). The API names any that are missing. Everything else is optional: `size`, `health`, `breed`, `color`, `description`, `adoption_fee`, `good_with`, `temperaments`, `image_urls`, `custom_id`, `alternative_names`, `tags`, `hold_until`, `custom_field_data`, and so on. See `PetCreateInput` for the full list.
-
-`tags` takes labels from the workspace's pet tags, which the Tags field in `pets.getForm()` lists as its `options`. An unknown label is refused. `hold_until` is the date a hold ends; it's only accepted while the status is Hold or Stray, so send that status in the same request when you change it.
-
-`status` must be one of the workspace's active statuses, by name, label, or UUID; `pets.getForm()` lists them. A pet can't be given a status with the Adopted role through the API: record the adoption in PawPlacer. New pets start private: set `show_public: true` to list them publicly.
-
-`preparePetCreate(input)` returns the exact body `create` would send, with required fields checked and values trimmed, without making a request. Use it to preview or log a pet before saving it.
+`name`, `species`, `sex`, `age_category`, and `status` are always required, plus every field your pet form marks `required`; the API names anything missing or unknown in the error's `details`. New pets start hidden from adopters unless you send `visible_to_adopters: true`. A status with the Adopted role is refused, because adoptions are recorded in PawPlacer. `custom_id` is unique in the workspace, so a second create with the same one fails with an error; with Pet ID automation on, `custom_id: null` assigns a new ID.
 
 ### Update
 
-```typescript
-const updated = await pawplacer.pets.update("DOG-2026-001", {
-  description: "Loves long walks",
-  image_urls: ["https://example.com/max.jpg"],
-});
+`pets.update` applies only the keys whose value differs from the pet's, so you can send back a pet you read with one field changed. Read-only keys are ignored, and `null` clears an optional field. Pass the `updated_at` you read as `expectedUpdatedAt`, and the update saves only if nobody changed the pet since; otherwise it throws `PawPlacerStaleUpdateError` and changes nothing:
+
+```ts
+import { PawPlacerClient, PawPlacerStaleUpdateError } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+export async function setDescription(petId: string, description: string) {
+  for (let attempt = 1; ; attempt++) {
+    const pet = await pawplacer.pets.get(petId);
+    try {
+      return await pawplacer.pets.update(
+        pet.id,
+        { ...pet, description },
+        { expectedUpdatedAt: pet.updated_at },
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof PawPlacerStaleUpdateError) || attempt === 3) {
+        throw error;
+      }
+    }
+  }
+}
 ```
 
-Pass the pet UUID or the `custom_id` you assigned. Send only the fields you want to change.
+- `status_change_notes` is saved only with a status change in the same update.
+- `age_years` and `age_months` set an estimated `birthday`, and `age_category` follows the birthday. A write that includes `birthday` ignores `age_years` and `age_months`.
+- `hold_until` is accepted only while the status is Hold or Stray, so send that status with it.
+- `adoption_fee` reads as the fee to show: the pet's own, or the one from your adoption fee rules. Writing it sets the pet's own fee, and `null` lets the rules apply again.
+- `visible_to_adopters` and `template_id` can't be cleared, and nor can `name`, `species`, `sex`, `age_category`, or `status` once they have a value.
 
-To clear a field, send an empty value: `[]` for lists like `image_urls` or `special_needs`, and `""` for text like `description`, `weight`, `intake_date`, or `adoption_fee`. `null` doesn't clear a field: the SDK leaves it out of the request. Fields the pet form requires can't be cleared, and neither can `health`, `size`, `age_years`, or `age_months`. `custom_field_data` is merged into the existing data, so keys you leave out are kept.
+### Sync from another system
 
-#### Don't overwrite newer edits
-
-Staff can edit a pet in PawPlacer while your code is working on it. Pass the `updated_at` from your last read as `expectedUpdatedAt`, and the update is saved only if the pet hasn't changed since:
+Key the sync on `custom_id`: look the pet up by your ID, then update it or create it with that ID:
 
 ```typescript
-import { PawPlacerStaleUpdateError } from "pawplacer-sdk";
+import { PawPlacerClient, PawPlacerError, type PetInput } from "pawplacer-sdk";
 
-const pet = await pawplacer.pets.get(petId);
+const pawplacer = new PawPlacerClient();
 
-try {
-  const updated = await pawplacer.pets.update(
-    pet.id,
-    { description: proposedDescription },
-    { expectedUpdatedAt: pet.updated_at },
-  );
-  // keep updated.updated_at for the next update
-} catch (error) {
-  if (error instanceof PawPlacerStaleUpdateError) {
-    error.currentUpdatedAt; // the pet's updated_at now
-    // read the pet again, reapply your change, and retry
-  } else {
+async function findPet(customId: string) {
+  try {
+    return await pawplacer.pets.get(customId);
+  } catch (error) {
+    if (error instanceof PawPlacerError && error.code === "pet_not_found") {
+      return null;
+    }
     throw error;
   }
 }
-```
 
-Pass `updated_at` exactly as the API returned it; the match is to the microsecond. A stale update changes nothing, isn't retried, and clears the SDK's cached copies of pets so the next `pets.get` reads the current version. Any change to the pet moves `updated_at`, including automated ones such as a status change when an adoption completes. Without `expectedUpdatedAt`, updates save as before.
-
-### Pet form
-
-```typescript
-const { workspace, statuses, supported_species, fields } = await pawplacer.pets.getForm();
-```
-
-The form has the workspace name, its active statuses, the species it supports, and every field on its pet form, including standard fields. A field with `sync_to_column` is a standard pet field: send it under that name (`age` is `age_category`). For any other field, use its `field_key` as the key in `custom_field_data`. A create must answer every field marked `required` that isn't `hidden`; the form's Status field is `status`. Alternative names, hold until, and tags are never required through the API, and the form reports them that way. Public forms should leave out fields marked `hidden` or `internal_only`.
-
-To edit an existing pet, pass its UUID or `custom_id`:
-
-```typescript
-const form = await pawplacer.pets.getForm("DOG-2026-001");
-form.record; // { id, species, updated_at }
-```
-
-That returns the form assigned to the pet, plus its UUID, species, and `updated_at`. Pass the `updated_at` as `expectedUpdatedAt` when you call `pets.update()`. This call is never cached and counts toward the 50 an hour form limit, so in a sync job take `updated_at` from `pets.get` instead.
-
-A pet's `weight` comes back as display text, such as `45lbs` or `small`.
-
-Ordinary pet responses omit internal answers. To read them, use an API key with **Read
-internal pet fields** enabled in **Settings > SDK/API**.
-
-```typescript
-const pet = await pawplacer.pets.get(petId, { includeInternal: true });
-const staffAnswers = pet.internal_custom_field_data;
-```
-
-The SDK fetches internal answers from the API on every request. Keep staff
-answers within your trusted integration.
-
-## People
-
-People are adopters, fosters, surrenders, and volunteers. Every call takes a `type`: `"adopter"`, `"foster"`, `"surrender"`, or `"volunteer"`.
-
-### List and get
-
-```typescript
-const adopters = await pawplacer.people.list({
-  type: "adopter",
-  status: "active",
-  limit: 25,
-});
-
-const foster = await pawplacer.people.get("person-uuid", "foster");
-```
-
-`list` takes the same filters as pets (minus `species`), and `listAll` works the same way.
-
-### Create
-
-```typescript
-const { fields } = await pawplacer.people.getForm("volunteer");
-const shift = fields.find((field) => field.label === "Preferred shift");
-
-const volunteer = await pawplacer.people.create({
-  type: "volunteer",
-  name: "Val Volunteer",
-  email: "val@example.com",
-  skills: ["dog walking"],
-  ...(shift && { custom_field_data: { [shift.field_key]: "Saturday" } }),
-});
-```
-
-Only `type` and `name` are required. The keys in `custom_field_data` are the `field_key` values from `people.getForm(type)`, which are usually UUIDs. `tags` takes labels from the workspace's tags for that type, which the Tags field lists as its `options`; it can't be sent with an `application`. On create, the SDK types allow `status` to be `pending`, `active`, `training` (not for adopters), or `inactive`. The default is `pending`.
-
-### Adoption and foster applications
-
-To accept applications on your own site:
-
-1. Load `people.getForm(type)`. Its `application` settings tell you whether the form is enabled, whether it lets applicants choose pets, and how many pets they can choose. If `enabled` or `pet_selection_enabled` is false, the API refuses applications for that type.
-2. If `terms_required` is true, load `contracts.get(type)`, display the terms, and collect acceptance.
-3. Send the rendered form's `template_id` with `people.create`. PawPlacer returns `409 form_changed` if the default template was replaced. Reload the form before asking the applicant to submit again.
-
-```typescript
-const form = await pawplacer.people.getForm("adopter");
-const settings = form.application;
-if (!settings?.enabled || !settings.pet_selection_enabled) {
-  throw new Error("This rescue isn't taking adoption applications through the API");
+export async function syncPet(externalId: string, pet: PetInput) {
+  const existing = await findPet(externalId);
+  return existing
+    ? pawplacer.pets.update(existing.id, pet)
+    : pawplacer.pets.create({ ...pet, custom_id: externalId });
 }
-
-const applicant = await pawplacer.people.create(
-  {
-    type: "adopter",
-    name: "Jane Smith",
-    email: "jane@example.com",
-    custom_field_data: answers,
-    application: {
-      pet_ids: ["550e8400-e29b-41d4-a716-446655440001"],
-      template_id: settings.template_id,
-      ...(settings.terms_required && { terms_accepted: accepted }),
-    },
-  },
-  { idempotencyKey: submissionId },
-);
-
-applicant.status; // "pending"
-applicant.application?.id;
 ```
 
-Use the form's `max_pets` limit, capped at five. It needs a UUID idempotency key. The SDK generates one if you don't pass it, but generating `submissionId` with `crypto.randomUUID()` when the form loads (and reusing it if the submit is retried) prevents duplicate applications.
+`custom_id` is unique, so a rerun updates the pet and a racing second create fails with an error instead of saving a duplicate. It reads first, and `update` applies only the keys that changed, so a pet that hasn't changed costs reads, not writes.
 
-### Surrenders
+## People and applications
 
-Link existing pets when creating a surrender:
+People are adopters, fosters, surrenders, and volunteers. `people.list` returns every type unless you pass `type` (one or several), and filters by `status`, `search`, and `updatedSince`; `people.listAll` goes through every page by cursor, and `people.get(id)` finds a person of any type. Check `type` to reach the fields only one type has:
 
-```typescript
-await pawplacer.people.create(
-  {
-    type: "surrender",
-    name: "Sam Surrender",
-    email: "sam@example.com",
-    pets: [
-      { pet_id: petId, reason: "Moving", urgency: "high" },
-    ],
-  },
-  { idempotencyKey: `surrender:${intakeId}` },
-);
-```
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
 
-Use `{ create: petInput }` in place of `{ pet_id: petId }` to create a new
-pet. The surrender, new pets, and links save together. The response's
-`pet_ids` lists the registered pets in submission order. Reuse the same
-idempotency key when retrying.
+const pawplacer = new PawPlacerClient();
 
-## Adoption fees and contracts
+const { data } = await pawplacer.people.list({
+  type: ["foster", "volunteer"],
+  status: "active",
+});
 
-```typescript
-const fees = await pawplacer.adoptionFees.get();
-// [{ species, attribute_type, attribute_value, adjustment }, ...]
-
-const contract = await pawplacer.contracts.get("adopter");
-contract.content; // markdown
-contract.updated_at; // ISO-8601 or null
-```
-
-When an account has fee rules and a pet has no fee of its own, the pet's `global_adoption_fee` holds the computed fee.
-
-## Writes, retries, and idempotency
-
-Every `create` and `update` sends an `Idempotency-Key` header with a random UUID. That lets the SDK safely retry a write that timed out or got a 5xx or 429.
-
-For jobs that might run again (a nightly sync, a queue worker), pass a key tied to your own record. A replay then returns the original result instead of writing twice:
-
-```typescript
-await pawplacer.pets.create(pet, { idempotencyKey: `pet-sync:${externalId}` });
-
-pawplacer.lastResponseMeta.idempotencyReplay; // true if this was a replay
-```
-
-Reusing a key with a different payload returns a 409. Pass `{ idempotencyKey: false }` to send no key; the write is then not retried. To turn off retries everywhere, set `retryLimit: 0` on the client.
-
-GETs and keyed writes are retried up to `retryLimit` times (default 2) within
-`totalTimeout`, which covers attempts and retry waits. If a rate-limit response
-requires a wait beyond the remaining budget, the SDK throws a
-`PawPlacerApiError` with `retryAfterMs`.
-
-## Sample data
-
-New PawPlacer workspaces can start with sample pets and people. Your account's API keys work while sample data is active, and responses include those sample records alongside any real ones. Partner keys are refused with 403 `sample_workspace_unavailable` until the sample data is gone. Use that to try the API, but don't point a website or sync job at it until you've chosen to keep the sample data or start fresh in **Settings > Danger Zone**.
-
-You can check from code:
-
-```typescript
-const result = await pawplacer.pets.list();
-
-pawplacer.lastResponseMeta.sampleData; // true while sample data is active
-result.data.filter((pet) => !pet.is_sample); // just the real pets
-```
-
-Sample people don't have a per-record flag, so use `lastResponseMeta.sampleData` to decide whether to trust people data.
-
-## Errors
-
-```typescript
-import {
-  PawPlacerApiError,
-  PawPlacerResponseValidationError,
-} from "pawplacer-sdk";
-
-try {
-  await pawplacer.pets.update(id, { status: "avaliable" });
-} catch (error) {
-  if (error instanceof PawPlacerApiError) {
-    error.status; // 400
-    error.code; // "validation_failed"
-    error.message; // from the API, naming the problem: 'Validation failed: Unknown status "avaliable": ...'
-    error.requestId; // include this when contacting support
-    error.apiError.details; // field-level problems, when there are any
-  } else if (error instanceof PawPlacerResponseValidationError) {
-    error.payload; // a 2xx response the SDK didn't recognize
+for (const person of data) {
+  if (person.type === "volunteer") {
+    console.log(person.name, person.skills?.join(", "));
+  } else {
+    console.log(person.name, person.email);
   }
 }
 ```
 
-Every non-2xx response throws `PawPlacerApiError`. If the response has no PawPlacer error body (a gateway error, for example), `code` is `http_<status>`. Network failures and timeouts throw ky's `NetworkError` or `TimeoutError`; check `error.name` for those, since the SDK doesn't export them.
+`people.create` needs `type`, `name`, and every field the type's form marks `required`. Every default form requires `email`. Workspace fields are plain keys. A new person starts `pending` unless you send a `status`: an adopter can start `pending`, `active`, `inactive`, `denied`, or `blocked`, and other types can also start `training` or `suspended`.
 
-Invalid input, such as a missing required field, throws a plain `Error` before any request is sent.
+### Applications
 
-| Status | Usually means |
-| ------ | ------------- |
-| 400 | Invalid payload or query |
-| 401 | Missing or invalid API key |
-| 403 | The key's scope doesn't allow this (for example, a `read` key on a write) |
-| 404 | Not found |
-| 409 | Idempotency key reused with a different payload, or the application form changed |
-| 412 | The pet changed after the `expectedUpdatedAt` you sent. Thrown as `PawPlacerStaleUpdateError` |
-| 422 | A status with the Adopted role, an application pet that can't be selected, or a split bonded pair |
-| 429 | Rate limited. Use `PawPlacerApiError.retryAfterMs` when present to schedule a retry. |
+An adopter or foster `application` creates the pending person and their application for up to the form's `max_pets` pets in one request. Load the form once, and show the terms from `contracts.get(type)` when `terms_required` is true.
 
-## Caching
-
-GET responses are cached in memory, per process. The SDK follows the API's `Cache-Control` header. Today that means a response is reused for 60 seconds, then served for up to 5 more minutes while it's refreshed in the background. Refreshes send `If-None-Match`, so unchanged data comes back as a small 304.
-
-If a refresh fails because of a network error, a timeout, a 408 or 429, or a 5xx, the cached response is still served until those 5 minutes are up. Any other API error, such as a 401, 403, or 404, drops the cached response at once, so a revoked key or a deleted pet stops returning data.
-
-Creates clear the cached lists they affect. A pet update, and a surrender that links or creates pets, also clears every cached pet, so a pet read by its `custom_id` is fetched again. Reads return copies, so changing a result never changes what the cache serves next.
+Make a submission ID when the applicant opens the form and send it as `idempotencyKey`. If their submit is sent again (a double click, or your server retrying), the same ID returns the application already saved instead of saving a second one. Any string works:
 
 ```typescript
-const pawplacer = new PawPlacerClient({
-  cache: {
-    ttlSeconds: 300, // reuse cacheable responses for 5 minutes instead of 60 seconds
-    maxSize: 1000, // max cached responses (default 1000)
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+const form = await pawplacer.people.getForm("adopter");
+const askable = new Set(
+  form.fields
+    .filter((field) => !field.internal && field.key !== "tags")
+    .map((field) => field.key),
+);
+
+export async function apply(
+  submissionId: string,
+  petIds: string[],
+  applicant: {
+    name: string;
+    email: string;
+    termsAccepted: boolean;
+    answers: Record<string, unknown>;
   },
-});
-
-await pawplacer.pets.get(id, { forceRefresh: true }); // skip the cache once
-pawplacer.invalidateCache("pets:list:"); // keys containing this string
-pawplacer.invalidateCache(/^people:/); // or matching a regex
-pawplacer.clearCache();
-pawplacer.cacheStats(); // { hits, misses, refreshes, size, maxSize }
+) {
+  const { application } = form;
+  if (!application?.enabled || !application.pet_selection_enabled) {
+    throw new Error("This shelter isn't taking applications online.");
+  }
+  const answers = Object.fromEntries(
+    Object.entries(applicant.answers).filter(([key]) => askable.has(key)),
+  );
+  return pawplacer.people.create(
+    {
+      ...answers,
+      type: "adopter",
+      name: applicant.name,
+      email: applicant.email,
+      application: {
+        pet_ids: petIds,
+        template_id: application.template_id,
+        terms_accepted: applicant.termsAccepted,
+      },
+    },
+    { idempotencyKey: submissionId },
+  );
+}
 ```
 
-With `ttlSeconds: 0`, every read within the API's stale window (5 minutes) returns the previous response and starts a refresh, so reads run one fetch behind. Use `forceRefresh` or turn the cache off with `cache: { enabled: false }` when a read must be current.
+Send only the answers the form asks for: unknown keys are refused, and an application can't carry `tags`. If staff replaced the form since you loaded it, the API answers 409 `form_changed`; reload it and ask the applicant again. A site that takes applications needs a **Write + read** key on its server.
 
-Cache keys are `pets:list:<query>`, `pets:get:<idOrCustomId>`, `pets:form`, `people:list:<query>`, `people:get:<type>:<id>`, `people:form:<type>`, `adoption-fees`, and `contracts:<type>`.
+### Surrenders
 
-## Rate limits
-
-Limits are per API key, per endpoint, per hour:
-
-| Endpoint | Requests / hour |
-| -------- | --------------- |
-| `GET /api/pets`, `GET /api/people` | 2,000 |
-| `GET /api/pets/{id}`, `GET /api/people/{id}` | 5,000 |
-| `GET /api/pets/custom-fields`, `GET /api/people/custom-fields` | 50 |
-| `GET /api/adoption-fees`, `GET /api/contracts` | 50 |
-| `POST /api/pets`, `PATCH /api/pets/{id}`, `POST /api/people` | 250 |
-
-Cache hits don't count. 304 revalidations do. Current usage is on `pawplacer.lastResponseMeta.rateLimit`:
+A surrender's `pets` creates new pets with `create`, links existing pets by `pet_id`, or describes a pet (its `name`, `species`, and other details) for staff to review before any pet is created, all in the same transaction as the surrender. Each entry can also carry `reason`, `urgency` (`low`, `normal`, `high`, `urgent`), and `notes`, and the response's `pet_ids` lists the linked and created pets in the order sent:
 
 ```typescript
-await pawplacer.pets.list();
-pawplacer.lastResponseMeta.rateLimit; // { limit, remaining, reset }
-pawplacer.lastResponseMeta.requestId;
+import { PawPlacerClient, type PetInput } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+export async function recordSurrender(
+  owner: { name: string; email: string },
+  pet: PetInput,
+) {
+  return pawplacer.people.create({
+    type: "surrender",
+    name: owner.name,
+    email: owner.email,
+    pets: [{ create: pet }],
+  });
+}
 ```
 
-`lastResponseMeta` reflects the most recent network response, so read it right after the call you care about.
+## Forms
+
+`pets.getForm()` and `people.getForm(type)` describe your forms: every field in display order with its `key`, `label`, `type`, `required`, `options`, `section`, `help_text`, `placeholder`, and `internal`. `pets.getForm()` is the default pet form, and `pets.getForm(pet.template_id)` is the form a pet uses. `people.getForm(type)` adds the `application` settings for adopters and fosters.
+
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+const { workspace, fields } = await pawplacer.pets.getForm();
+
+console.log(workspace.name);
+for (const field of fields) {
+  console.log(`${field.key}: ${field.label} (${field.type})`);
+}
+```
+
+The status field's `options` list every status, with `settable: false` on those a write can't set; `breed`, `color`, and `coat_length` have `options_by_species`; `primary_veterinarian_id` lists your vets. Forms change only when staff edit them, so load them once per process and refresh them on an interval rather than on every request.
+
+## Errors
+
+Every error the SDK throws is a `PawPlacerError` with a stable `code`, a `retryable` flag, and the `requestId` when the API answered (include it when you contact support). Handle errors by `code`:
+
+```ts
+import { PawPlacerApiError, PawPlacerError } from "pawplacer-sdk";
+
+export function describeError(error: unknown): string {
+  if (!(error instanceof PawPlacerError)) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  switch (error.code) {
+    case "api_key_required":
+    case "invalid_api_key":
+      return "PawPlacer refused the API key. Check PAWPLACER_API_KEY.";
+    case "insufficient_scope":
+      return "This key is Read only. Create a Write + read key in Settings > SDK/API.";
+    case "validation_failed":
+      return error instanceof PawPlacerApiError && error.details.length > 0
+        ? error.details
+            .map((problem) => `${problem.field} ${problem.error}`)
+            .join("\n")
+        : error.message;
+    case "rate_limited": {
+      const wait =
+        error instanceof PawPlacerApiError ? error.retryAfterMs : undefined;
+      return `Rate limited. Try again in ${Math.ceil((wait ?? 60_000) / 1000)}s.`;
+    }
+    default:
+      return error.requestId
+        ? `${error.message} (PawPlacer request ${error.requestId})`
+        : error.message;
+  }
+}
+```
+
+| Class                              | Thrown when                                                                                                                                                                                | `code`                                                                                           |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `PawPlacerApiError`                | The API answered with a non-2xx status. Has `status`, `details` (each refused `field` and its `error`), `hint`, `docs`, and `retryAfterMs`. Retryable for 408, 429, 500, 502, 503, and 504 | From the API, or `http_<status>`                                                                 |
+| `PawPlacerStaleUpdateError`        | A guarded update found the pet changed. A `PawPlacerApiError` with `currentUpdatedAt`                                                                                                      | `stale_update`                                                                                   |
+| `PawPlacerConnectionError`         | The API couldn't be reached or didn't answer in time. Retryable                                                                                                                            | `network_error`, `timeout`                                                                       |
+| `PawPlacerResponseValidationError` | A 2xx response wasn't JSON or the expected shape, or the API isn't version 3. `payload` holds the body                                                                                     | `invalid_response`                                                                               |
+| `PawPlacerInputError`              | An argument, option, or required field was missing or invalid. Nothing was sent                                                                                                            | `invalid_input`, `api_key_required`, `invalid_api_key`, `invalid_api_url`, `browser_not_allowed` |
+| `PawPlacerError`                   | The call's `signal` was aborted. `cause` is the signal's reason                                                                                                                            | `aborted`                                                                                        |
+
+| Status | `code`                                                                           | Usually means                                                                     |
+| ------ | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| 400    | `validation_failed`, `bad_request`, `malformed_json`, `unsupported_content_type` | An unknown key, a value the form doesn't allow, or a missing required field       |
+| 401    | `api_key_required`, `invalid_api_key`                                            | A missing or invalid API key                                                      |
+| 403    | `insufficient_scope`, `sample_workspace_unavailable`                             | The key's access doesn't allow this, for example a Read only key on a write       |
+| 404    | `pet_not_found`, `person_not_found`, `form_unavailable`, `not_found`             | Not found, or not public with `publicOnly`                                        |
+| 409    | `idempotency_conflict`, `form_changed`                                           | An idempotency key reused with a different payload, or a changed application form |
+| 412    | `stale_update`                                                                   | The pet changed after the `expectedUpdatedAt` you sent                            |
+| 413    | `payload_too_large`                                                              | The request body is too large                                                     |
+| 422    | `pet_adoption_flow_required`, `invalid_pets`                                     | A status with the Adopted role, or a pet that can't be applied for                |
+| 429    | `rate_limited`                                                                   | Rate limited: wait `retryAfterMs`                                                 |
+| 500    | `internal_error`                                                                 | Something failed in PawPlacer; the SDK retries it                                 |
 
 ## Configuration
 
-```typescript
-const pawplacer = new PawPlacerClient({
-  apiKey: process.env.PAWPLACER_API_KEY, // default
-  apiUrl: "https://www.pawplacer.com", // default
-  timeout: 10_000, // ms per attempt
-  totalTimeout: 30_000, // ms across attempts and retry waits
-  retryLimit: 2,
-  retryBackoffLimit: 3000, // max calculated backoff in ms
-  debug: false, // log requests and retries with console.debug
-  allowBrowser: false, // local testing only; exposes your key
-  cache: { enabled: true, ttlSeconds: undefined, maxSize: 1000 },
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+export const pawplacer = new PawPlacerClient({
+  apiKey: process.env.PAWPLACER_STAFF_KEY,
+  timeout: 10_000,
+  maxRetries: 3,
+  debug: (...args: unknown[]) => console.debug("[pawplacer]", ...args),
 });
 ```
 
-If you set `timeout` above 30 seconds and leave out `totalTimeout`, the budget grows to match it.
+| Option       | Default                                                                                                                                        |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiKey`     | `PAWPLACER_API_KEY`                                                                                                                            |
+| `apiUrl`     | `PAWPLACER_API_URL`, then `https://www.pawplacer.com`. It must be https; http works only for `localhost`, `127.0.0.1`, and `[::1]`             |
+| `timeout`    | 30000 milliseconds for a whole call: every attempt, the waits between them, and reading the response. A call's own `timeout` overrides it      |
+| `maxRetries` | 2                                                                                                                                              |
+| `fetch`      | The global `fetch`. Pass your own to send requests through a proxy                                                                             |
+| `debug`      | Off. `true` logs each request's method and path and each retry with `console.debug`; a function receives them instead. Search text is left out |
+
+An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.0.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
+
+### Retries and idempotency
+
+A call is retried up to `maxRetries` times after a timeout, a network error, or a 408, 429, 500, 502, 503, or 504, all within its `timeout`. Each attempt gets a share of the time left, so one hung attempt can't use up the whole call. The SDK waits as long as `Retry-After` asks; when that wait would run past the `timeout`, it fails at once with the API's error and its `retryAfterMs`.
+
+Every create and update sends an `Idempotency-Key`, a new random UUID per call unless you pass `idempotencyKey`, and the SDK's retries of that call reuse it. Syncs need no key of their own: match on `custom_id`. Pass your own key only for one submission that may be sent again, such as a website application. Any string works: a key with characters outside printable ASCII, such as `"clé ✓"`, is sent percent-encoded as UTF-8 (`cl%C3%A9%20%E2%9C%93`), so the same key always sends the same header. The API keeps keys for 24 hours: a resent key returns the first result instead of saving twice, and the same key with a changed payload answers 409 `idempotency_conflict`. When a write fails with a `PawPlacerConnectionError`, a `PawPlacerResponseValidationError`, or `aborted`, the API may have saved it; retry with the error's `idempotencyKey`, which is set even when the SDK made the key.
+
+### Response metadata and cancelling
+
+`responseMeta(result)` returns the headers of the response a result came from: `requestId`, `apiVersion`, `generatedAt`, `rateLimit`, `idempotencyReplay`, `sampleData`, and `publicOnly`. Every method also takes a `signal` and a `timeout`; a cancelled call rejects with a `PawPlacerError` whose `code` is `aborted`, though a write that was already sent may still be saved:
+
+```ts
+import { PawPlacerClient, responseMeta } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+const page = await pawplacer.pets.list(
+  { search: "Max" },
+  { signal: AbortSignal.timeout(5_000) },
+);
+const meta = responseMeta(page);
+
+console.log(`Request ${meta?.requestId ?? "unknown"}`);
+if (meta?.rateLimit) {
+  const { remaining, limit } = meta.rateLimit;
+  console.log(`${remaining} of ${limit} list requests left this hour`);
+}
+```
+
+## Rate limits
+
+Per API key, per endpoint, per hour:
+
+| Endpoint                                                       | Requests / hour |
+| -------------------------------------------------------------- | --------------- |
+| `GET /api/pets`, `GET /api/people`                             | 2,000           |
+| `GET /api/pets/{id}`, `GET /api/people/{id}`                   | 5,000           |
+| `GET /api/pets/custom-fields`, `GET /api/people/custom-fields` | 1,000           |
+| `GET /api/adoption-fees`, `GET /api/contracts`                 | 50              |
+| `POST /api/pets`, `PATCH /api/pets/{id}`, `POST /api/people`   | 250             |
+
+A `PATCH` that changes nothing counts as a pet read (5,000 an hour), not a write. The SDK caches nothing, so load fee rules and contracts with your forms, and cache public listings in your own app.
 
 ## API reference
 
-| Method | Request |
-| ------ | ------- |
-| `pets.list(params?)` | `GET /api/pets` |
-| `pets.listAll(params?)` | `GET /api/pets`, every page |
-| `pets.get(idOrCustomId, options?)` | `GET /api/pets/{idOrCustomId}`, with `include_internal=true` when requested |
-| `pets.create(input, options?)` | `POST /api/pets` |
-| `pets.update(idOrCustomId, input, options?)` | `PATCH /api/pets/{idOrCustomId}` |
-| `pets.getForm(idOrCustomId?)` | `GET /api/pets/custom-fields`, with `pet=` when given |
-| `people.list(params)` | `GET /api/people?type=` |
-| `people.listAll(params)` | `GET /api/people?type=`, every page |
-| `people.get(id, type, options?)` | `GET /api/people/{id}?type=` |
-| `people.create(input, options?)` | `POST /api/people` |
-| `people.getForm(type)` | `GET /api/people/custom-fields?type=` |
-| `adoptionFees.get()` | `GET /api/adoption-fees` |
-| `contracts.get(type)` | `GET /api/contracts?type=` |
+| Call                                                                                         | Request                                        |
+| -------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `pets.list(params?, { signal, timeout })`                                                    | `GET /api/pets`                                |
+| `pets.listAll(params?, { signal, timeout })`                                                 | `GET /api/pets`, every page by cursor          |
+| `pets.get(idOrCustomId, { includeInternal, publicOnly, signal, timeout })`                   | `GET /api/pets/{idOrCustomId}`                 |
+| `pets.create(pet, { idempotencyKey, signal, timeout })`                                      | `POST /api/pets`                               |
+| `pets.update(idOrCustomId, changes, { expectedUpdatedAt, idempotencyKey, signal, timeout })` | `PATCH /api/pets/{idOrCustomId}`               |
+| `pets.getForm(templateId?, { signal, timeout })`                                             | `GET /api/pets/custom-fields?template=`        |
+| `people.list(params?, { signal, timeout })`                                                  | `GET /api/people`                              |
+| `people.listAll(params?, { signal, timeout })`                                               | `GET /api/people`, every page by cursor        |
+| `people.get(id, { signal, timeout })`                                                        | `GET /api/people/{id}`                         |
+| `people.create(person, { idempotencyKey, signal, timeout })`                                 | `POST /api/people`                             |
+| `people.getForm(type, { signal, timeout })`                                                  | `GET /api/people/custom-fields?type=`          |
+| `adoptionFees.list({ signal, timeout })`                                                     | `GET /api/adoption-fees`                       |
+| `contracts.get(type, { signal, timeout })`                                                   | `GET /api/contracts?type=`                     |
+| `label(form, key, value)`                                                                    | The text to show for a value, from the form    |
+| `responseMeta(result)`                                                                       | The headers of the response `result` came from |
 
-All request and response types are exported, for example `Pet`, `PetCreateInput`, `PetUpdateInput`, `PetListParams`, `PetForm`, `Person`, `PersonCreateInput`, `PersonForm`, `FormField`, `WriteOptions`, and `ApiResponseMeta`.
+`adoptionFees.list()` returns `AdoptionFeeRule`s. An `age` rule's `adjustment` is the base fee for that age category; a `health`, `sex`, or `size` rule's is a 0-100 percent discount off it. Each rule's `attribute_value` is a pet value, so a `health` rule names `poor`, `good`, or `great`.
 
-The fixed value lists are exported too, for building pickers: `PET_SPECIES`, `PET_AGE_CATEGORIES`, `PET_SEXES`, `PET_SIZES`, `PET_HEALTH_STATUSES`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_TYPES`, `PERSON_STATUSES`, `PERSON_CREATE_STATUSES`, and `SURRENDER_URGENCIES`. Pet statuses are per workspace, so read them from `pets.getForm()`.
+Types include `Pet`, `PetInput`, `PetChanges`, `PetListParams`, `Person`, `PersonCreateResult`, `PersonInput`, `PersonListParams`, `ApplicationInput`, `SurrenderPetInput`, `DescribedSurrenderPet`, `Form`, `PetForm`, `PersonForm`, `FormField`, `FormOption`, `AdoptionFeeRule`, `Contract`, `PaginatedResponse`, `ApiResponseMeta`, `ApiErrorDetail`, and `PawPlacerErrorCode`. The package works with `import` and `require`.
 
-## Examples
+## Upgrade from 1.x
 
-- [`basic-usage.ts`](./examples/basic-usage.ts): reads, paging, syncing pets from another system, applications, surrenders, and error handling.
-- [`next-app-router.ts`](./examples/next-app-router.ts): a server-side helper for a Next.js staff dashboard. Call it after verifying that the viewer belongs to the workspace. For an adopter-facing site, link to the workspace’s public PawPlacer profile.
-- [`react-vite-server-reference.ts`](./examples/react-vite-server-reference.ts) and [`react-vite-client-reference.ts`](./examples/react-vite-client-reference.ts): a backend route that uses the SDK, and the browser code that calls it.
-- [`commonjs-reference.cjs`](./examples/commonjs-reference.cjs): `require` usage.
+The [3.0.0 changelog](./CHANGELOG.md#300---2026-12-07) maps every 1.x method, option, field, and value to its 3.0 replacement.
 
-## More
+## Development
 
-- [SDK docs](https://www.pawplacer.com/docs/integrations/sdk)
-- [Developer API overview](https://www.pawplacer.com/docs/integrations/developer-api)
-- [OpenAPI spec](https://www.pawplacer.com/openapi/public-api-v1.yaml)
+```bash
+npm ci
+npm run check
+```
+
+`npm run check` lints and format-checks with Biome, typechecks the source, tests, and consumer types, runs the tests (including one that starts [`examples/adoption-site.ts`](./examples/adoption-site.ts) against a stub API), builds the package, loads the build with `require` and `import`, and typechecks every TypeScript block in this README and the changelog against the build.
+
+## Support
+
+Report SDK bugs and feature requests in [GitHub issues](https://github.com/pawplacer/sdk/issues). For account, billing, or API key questions, email [contact@pawplacer.com](mailto:contact@pawplacer.com). Report security issues privately as [SECURITY.md](./SECURITY.md) describes. The [SDK guide](https://www.pawplacer.com/docs/integrations/sdk) and [OpenAPI spec](https://www.pawplacer.com/openapi/public-api.yaml) are on pawplacer.com.
+
+## License
+
+[MIT](./LICENSE)

@@ -1,18 +1,22 @@
-import { assertPersonType } from "../internal";
-import type { RequestManager } from "../request-manager";
-import type { ContractResponse, PersonType } from "../types";
-import { validateContractResponse } from "../validation";
+import { assertPersonType, checkOptions, READ_OPTIONS } from "../input";
+import type { Transport } from "../transport";
+import type { Contract, PersonType, ReadOptions } from "../types";
+import { validateContract } from "../validation";
 
+/** The terms applicants accept. Reach it as `pawplacer.contracts`. */
 export class ContractsApi {
-  constructor(private requests: RequestManager) {}
+  constructor(private transport: Transport) {}
 
-  /** Fetch the terms & conditions markdown for a contract type. */
-  async get(type: PersonType): Promise<ContractResponse> {
-    assertPersonType(type, "Contract");
-    const response = await this.requests.get("api/contracts", {
-      searchParams: new URLSearchParams({ type }),
-      cacheKey: `contracts:${type}`,
+  /** The terms an applicant of this type accepts, in Markdown. */
+  async get(type: PersonType, options?: ReadOptions): Promise<Contract> {
+    checkOptions(options, READ_OPTIONS, "contracts.get");
+    assertPersonType(type, "contracts.get");
+    return this.transport.request({
+      method: "GET",
+      path: "/api/contracts",
+      query: new URLSearchParams({ type }),
+      parse: validateContract,
+      options,
     });
-    return validateContractResponse(response);
   }
 }
