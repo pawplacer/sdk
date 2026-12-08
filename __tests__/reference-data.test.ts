@@ -4,32 +4,76 @@ import { useStubServer } from "./helpers";
 
 const stub = useStubServer();
 
-describe("adoptionFees.get", () => {
-  it("returns the fee rules", async () => {
+describe("adoptionFees.list", () => {
+  it("returns the fee rules with v3 keys", async () => {
+    const fees = [
+      {
+        species: "dog",
+        attribute_type: "age",
+        attribute_value: "senior",
+        adjustment: 150,
+      },
+      {
+        species: "dog",
+        attribute_type: "health",
+        attribute_value: "poor",
+        adjustment: 50,
+      },
+      {
+        species: "dog",
+        attribute_type: "health",
+        attribute_value: "great",
+        adjustment: 0,
+      },
+      {
+        species: "cat",
+        attribute_type: "sex",
+        attribute_value: "female",
+        adjustment: 10,
+      },
+      {
+        species: "cat",
+        attribute_type: "size",
+        attribute_value: "x_large",
+        adjustment: 20,
+      },
+    ];
+    stub.handler = () => ({ body: { fees } });
+
+    expect(await stub.client().adoptionFees.list()).toEqual(fees);
+    expect(stub.requests[0].path).toBe("/api/adoption-fees");
+  });
+
+  it.each([
+    [
+      { attribute_type: "gender", attribute_value: "male" },
+      "fees[0].attribute_type must be one of: age, health, sex, size",
+    ],
+    [
+      { attribute_type: "health", attribute_value: "sick" },
+      "fees[0].attribute_value must be one of: poor, good, great.",
+    ],
+    [
+      { attribute_type: "age", attribute_value: "youngest" },
+      "fees[0].attribute_value must be one of: baby",
+    ],
+    [{ adjustment: "5" }, "fees[0].adjustment must be a number."],
+  ])("rejects a malformed rule %o", async (overrides, message) => {
     stub.handler = () => ({
       body: {
         fees: [
-          { species: "dog", attribute_type: "age_category", attribute_value: "senior", adjustment: -50 },
+          {
+            species: "dog",
+            attribute_type: "age",
+            attribute_value: "adult",
+            adjustment: 100,
+            ...overrides,
+          },
         ],
       },
     });
 
-    const fees = await stub.client().adoptionFees.get();
-
-    expect(stub.requests[0].path).toBe("/api/adoption-fees");
-    expect(fees).toEqual([
-      { species: "dog", attribute_type: "age_category", attribute_value: "senior", adjustment: -50 },
-    ]);
-  });
-
-  it("rejects a malformed rule", async () => {
-    stub.handler = () => ({
-      body: { fees: [{ species: "dog", attribute_type: "x", attribute_value: "y", adjustment: "5" }] },
-    });
-
-    await expect(stub.client().adoptionFees.get()).rejects.toThrow(
-      "fees[0].adjustment must be number",
-    );
+    await expect(stub.client().adoptionFees.list()).rejects.toThrow(message);
   });
 });
 
@@ -37,7 +81,9 @@ describe("contracts.get", () => {
   it.each(["adopter", "foster", "surrender", "volunteer"] as const)(
     "fetches the %s contract",
     async (type) => {
-      stub.handler = () => ({ body: { type, content: "# Terms", updated_at: null } });
+      stub.handler = () => ({
+        body: { type, content: "# Terms", updated_at: null },
+      });
 
       const contract = await stub.client().contracts.get(type);
 
@@ -48,9 +94,9 @@ describe("contracts.get", () => {
   );
 
   it("rejects an unknown type", async () => {
-    await expect(stub.client().contracts.get("partner" as never)).rejects.toThrow(
-      "Contract type is required",
-    );
+    await expect(
+      stub.client().contracts.get("partner" as never),
+    ).rejects.toThrow(`contracts.get type "partner" isn't one of`);
     expect(stub.requests).toHaveLength(0);
   });
 });

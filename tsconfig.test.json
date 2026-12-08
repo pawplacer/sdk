@@ -2,7 +2,10 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "rootDir": ".",
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "pawplacer-sdk": ["./src/index.ts"]
+    }
   },
   "include": ["src/**/*", "__tests__/**/*"]
 }

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach } from "vitest";
 
 import { PawPlacerClient } from "../src/client";
-import type { PawPlacerConfig, Person, Pet } from "../src/types";
+import type { FormField, PawPlacerConfig, Person, Pet } from "../src/types";
 
 export interface RecordedRequest {
   method: string;
@@ -17,22 +17,23 @@ export interface RecordedRequest {
 export interface StubResponse {
   status?: number;
   body?: unknown;
+  raw?: string;
   headers?: Record<string, string>;
+  dropMidBody?: boolean;
+  stallMidBody?: boolean;
 }
 
 type Handler = (req: RecordedRequest) => StubResponse | Promise<StubResponse>;
 
-/**
- * Starts one local HTTP server for the test file. Each test sets `stub.handler`
- * and reads `stub.requests`.
- */
 export function useStubServer() {
   let server: Server;
   const stub = {
     url: "",
     requests: [] as RecordedRequest[],
-    handler: (() => ({ status: 500, body: { error: "No handler" } })) as Handler,
-    /** Responds with each entry in turn, repeating the last one. */
+    handler: (() => ({
+      status: 500,
+      body: { error: "No handler" },
+    })) as Handler,
     sequence(...responses: StubResponse[]) {
       let call = 0;
       stub.handler = () => responses[Math.min(call++, responses.length - 1)];
@@ -41,7 +42,6 @@ export function useStubServer() {
       return new PawPlacerClient({
         apiKey: "test-key",
         apiUrl: stub.url,
-        retryBackoffLimit: 1,
         ...config,
       });
     },
@@ -61,14 +61,43 @@ export function useStubServer() {
         body: raw ? JSON.parse(raw) : undefined,
       };
       stub.requests.push(recorded);
-      const { status = 200, body, headers = {} } = await stub.handler(recorded);
+      const {
+        status = recorded.method === "POST" ? 201 : 200,
+        body,
+        raw: rawBody,
+        headers = {},
+        dropMidBody,
+        stallMidBody,
+      } = await stub.handler(recorded);
+      if (dropMidBody || stallMidBody) {
+        res.writeHead(status, {
+          "x-api-version": "3.0.0",
+          "content-type": "application/json",
+          "content-length": "1000",
+          ...headers,
+        });
+        res.write('{"data": [');
+        const close = setTimeout(
+          () => res.socket?.destroy(),
+          dropMidBody ? 20 : 5000,
+        );
+        res.on("close", () => clearTimeout(close));
+        return;
+      }
       res.writeHead(status, {
-        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        "x-api-version": "3.0.0",
+        ...(body !== undefined || rawBody !== undefined
+          ? { "content-type": "application/json" }
+          : {}),
         ...headers,
       });
-      res.end(body !== undefined ? JSON.stringify(body) : undefined);
+      res.end(
+        rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined),
+      );
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
     stub.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
@@ -77,65 +106,69 @@ export function useStubServer() {
     stub.handler = () => ({ status: 500, body: { error: "No handler" } });
   });
 
-  afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  afterAll(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  );
 
   return stub;
 }
 
 export const PET_ID = "550e8400-e29b-41d4-a716-446655440001";
 export const PET_ID_2 = "550e8400-e29b-41d4-a716-446655440002";
-export const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const PERSON_ID = "7d2c6a10-4b8e-4f61-9a3d-2e5b8c1f0a11";
 
 export function makePet(overrides: Partial<Pet> = {}): Pet {
   return {
     id: PET_ID,
     name: "Max",
+    alternative_names: null,
     species: "dog",
-    age_category: "young",
     sex: "male",
+    age_category: "young",
+    birthday: "2025-03-14",
+    birthday_estimated: false,
+    age_years: 1,
+    age_months: 8,
     size: "medium",
-    status: "Available",
-    health: "good",
+    weight: "45lbs",
     breed: ["Labrador Retriever"],
     color: ["Black"],
-    age_years: "2",
-    age_months: null,
-    age_birthday: null,
-    description: "Friendly dog",
-    spayed: true,
-    adoption_fee: "250",
-    global_adoption_fee: null,
-    microchip_id: null,
-    good_with: ["kids"],
-    bad_with: [],
-    temperaments: ["playful"],
-    image_urls: [],
-    image_url: null,
     coat_length: null,
-    custom_field_data: {},
-    custom_id: null,
-    intake_date: null,
-    outcome_date: null,
-    primary_veterinarian: null,
-    show_public: true,
-    special_needs: [],
-    tags: [],
+    photos: ["https://example.com/max.jpg"],
+    status: "available",
     status_change_notes: null,
-    weight: null,
-    adopted_by: null,
-    adopted_on: null,
+    spayed: true,
+    primary_veterinarian_id: null,
+    health: "good",
+    special_needs: [],
+    temperaments: ["playful"],
+    good_with: ["kids", "first_time_owners"],
+    bad_with: [],
+    description: "Friendly dog",
+    adoption_fee: "250",
+    custom_id: "DOG-2026-001",
+    intake_date: "2026-11-02",
+    outcome_date: null,
     hold_until: null,
+    tags: [],
+    visible_to_adopters: true,
+    template_id: "550e8400-e29b-41d4-a716-446655440900",
+    adopted_by: null,
     is_sample: false,
-    created_at: "2026-01-01T00:00:00.000Z",
-    updated_at: "2026-01-01T00:00:00.000Z",
+    favorite_toy: "Rope",
+    created_at: "2026-01-01T00:00:00.000000+00:00",
+    updated_at: "2026-01-01T00:00:00.000000+00:00",
     ...overrides,
   };
 }
 
-export function makePerson(overrides: Partial<Person> = {}): Person {
+export function makePerson(overrides: Record<string, unknown> = {}): Person {
   return {
-    id: "person-1",
+    id: PERSON_ID,
     type: "adopter",
     name: "Jane Smith",
     email: "jane@example.com",
@@ -143,22 +176,21 @@ export function makePerson(overrides: Partial<Person> = {}): Person {
     address: null,
     status: "active",
     status_change_notes: null,
-    custom_field_data: {},
     tags: [],
-    capacity: null,
-    created_at: "2026-01-01T00:00:00.000Z",
-    updated_at: "2026-01-01T00:00:00.000Z",
+    created_at: "2026-01-01T00:00:00.000000+00:00",
+    updated_at: "2026-01-01T00:00:00.000000+00:00",
     ...overrides,
-  };
+  } as Person;
 }
 
-export function page<T>(key: string, items: T[], extra: Record<string, unknown> = {}) {
+export function page<T>(items: T[], extra: Record<string, unknown> = {}) {
   return {
-    [key]: items,
+    data: items,
     total: items.length,
     limit: 20,
     offset: 0,
     hasMore: false,
+    nextCursor: null,
     ...extra,
   };
 }
@@ -166,17 +198,38 @@ export function page<T>(key: string, items: T[], extra: Record<string, unknown> 
 export const MINIMAL_PET_INPUT = {
   name: "Max",
   species: "dog",
-  age_category: "young",
   sex: "male",
+  age_category: "young",
   status: "available",
 } as const;
 
+export function makeField(overrides: Partial<FormField> = {}): FormField {
+  return {
+    key: "favorite_toy",
+    label: "Favorite toy",
+    type: "text",
+    required: false,
+    section: null,
+    help_text: null,
+    placeholder: null,
+    internal: false,
+    ...overrides,
+  };
+}
+
 export function makePetFormBody(overrides: Record<string, unknown> = {}) {
   return {
-    custom_fields: [],
     workspace: { name: "Demo Rescue" },
-    statuses: [{ id: "status-1", name: "available", label: "Available", care_state: "in_care" }],
-    supported_species: ["cat", "dog"],
+    fields: [
+      makeField({
+        key: "status",
+        label: "Status",
+        type: "select",
+        required: true,
+        options: [{ value: "available", label: "Available" }],
+      }),
+      makeField(),
+    ],
     ...overrides,
   };
 }

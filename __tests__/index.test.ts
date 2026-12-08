@@ -5,27 +5,31 @@ import { describe, expect, it } from "vitest";
 import * as sdk from "../src";
 
 describe("package entrypoint", () => {
-  it("exports only the client, error classes, and constants at runtime", () => {
+  it("exports only the client, error classes, helpers, and constants at runtime, with resource classes as types only", () => {
     expect(Object.keys(sdk).sort()).toEqual([
       "API_VERSION",
       "DEFAULT_API_URL",
-      "PERSON_CREATE_STATUSES",
+      "FORM_FIELD_TYPES",
       "PERSON_STATUSES",
       "PERSON_TYPES",
       "PET_AGE_CATEGORIES",
       "PET_COMPATIBILITIES",
-      "PET_HEALTH_STATUSES",
+      "PET_HEALTH",
       "PET_SEXES",
       "PET_SIZES",
       "PET_SPECIES",
       "PET_TEMPERAMENTS",
       "PawPlacerApiError",
       "PawPlacerClient",
+      "PawPlacerConnectionError",
+      "PawPlacerError",
+      "PawPlacerInputError",
       "PawPlacerResponseValidationError",
       "PawPlacerStaleUpdateError",
       "SDK_VERSION",
       "SURRENDER_URGENCIES",
-      "preparePetCreate",
+      "label",
+      "responseMeta",
     ]);
   });
 

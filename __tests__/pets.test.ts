@@ -1,147 +1,364 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  PawPlacerApiError,
-  PawPlacerResponseValidationError,
-  PawPlacerStaleUpdateError,
-} from "../src/errors";
-import { preparePetCreate } from "../src/resources/pets";
+import type { PetInput } from "../src/types";
+
+import { PawPlacerApiError } from "../src/errors";
+import { UUID_PATTERN } from "../src/input";
 import {
   MINIMAL_PET_INPUT,
-  PET_ID,
-  PET_ID_2,
-  UUID_PATTERN,
+  makeField,
   makePet,
   makePetFormBody,
+  PET_ID,
+  PET_ID_2,
   page,
   useStubServer,
 } from "./helpers";
 
 const stub = useStubServer();
 
+const PUBLIC_ONLY = { "x-pawplacer-public-only": "true" };
+
 describe("pets.list", () => {
-  it("sends filters as query params and returns a page", async () => {
+  it("sends filters as query params, repeating several statuses and species", async () => {
     stub.handler = () => ({
-      body: page("pets", [makePet()], { total: 40, hasMore: true }),
+      body: page([makePet()], { total: 40, hasMore: true }),
     });
 
     const result = await stub.client().pets.list({
-      status: "available",
-      species: "dog",
+      status: ["available", "medical_treatment"],
+      species: ["dog", "cat"],
       search: "  max  ",
-      updated_since: "2026-01-01T00:00:00.000Z",
+      updatedSince: "2026-01-01T00:00:00.000Z",
       limit: 12,
       offset: 24,
     });
 
-    const { path, query, headers } = stub.requests[0];
-    expect(headers["x-api-version"]).toBe("2.1.0");
+    const { path, query } = stub.requests[0];
     expect(path).toBe("/api/pets");
-    expect(Object.fromEntries(query)).toEqual({
-      limit: "12",
-      offset: "24",
-      search: "max",
-      species: "dog",
-      status: "available",
-      updated_since: "2026-01-01T00:00:00.000Z",
+    expect([...query]).toEqual([
+      ["limit", "12"],
+      ["offset", "24"],
+      ["search", "max"],
+      ["species", "dog"],
+      ["species", "cat"],
+      ["status", "available"],
+      ["status", "medical_treatment"],
+      ["updated_since", "2026-01-01T00:00:00.000Z"],
+    ]);
+    expect(result).toMatchObject({
+      total: 40,
+      hasMore: true,
+      limit: 20,
+      offset: 0,
+      nextCursor: null,
     });
-    expect(result).toMatchObject({ total: 40, hasMore: true, limit: 20 });
     expect(result.data[0].name).toBe("Max");
   });
 
-  it("omits blank filters", async () => {
-    stub.handler = () => ({ body: page("pets", []) });
+  it("takes one status or species as a plain string", async () => {
+    stub.handler = () => ({ body: page([]) });
 
-    await stub.client().pets.list({ search: "  ", status: undefined });
+    await stub.client().pets.list({ status: "available", species: "dog" });
 
-    expect([...stub.requests[0].query]).toEqual([]);
+    expect(stub.requests[0].query.getAll("status")).toEqual(["available"]);
+    expect(stub.requests[0].query.getAll("species")).toEqual(["dog"]);
   });
 
-  it("validates every pet in the response", async () => {
+  it("sends publicOnly as public_only", async () => {
     stub.handler = () => ({
-      body: page("pets", [makePet(), { ...makePet(), breed: "Lab" }]),
+      body: page([makePet()]),
+      headers: PUBLIC_ONLY,
     });
 
+    const result = await stub.client().pets.list({ publicOnly: true });
+
+    expect(stub.requests[0].query.get("public_only")).toBe("true");
+    expect(result.data).toHaveLength(1);
+  });
+
+  it("refuses a publicOnly answer from a server that didn't apply it", async () => {
+    stub.handler = () => ({
+      body: page([makePet({ visible_to_adopters: false })]),
+    });
+
+    await expect(
+      stub.client().pets.list({ publicOnly: true }),
+    ).rejects.toMatchObject({
+      code: "invalid_response",
+      message: expect.stringContaining("didn't apply publicOnly"),
+    });
+    await expect(
+      stub.client().pets.get(PET_ID, { publicOnly: true }),
+    ).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+  });
+
+  it("takes a cursor from the page before", async () => {
+    stub.handler = () => ({ body: page([], { nextCursor: null }) });
+
+    await stub.client().pets.list({ cursor: "opaque-2", limit: 50 });
+
+    expect([...stub.requests[0].query]).toEqual([
+      ["cursor", "opaque-2"],
+      ["limit", "50"],
+    ]);
+  });
+
+  it("refuses unknown and malformed params and options before sending", async () => {
+    const client = stub.client();
+
+    await expect(client.pets.list({ cursor: "c", offset: 20 })).rejects.toThrow(
+      "pets.list takes cursor or offset, not both",
+    );
+    await expect(
+      client.pets.list({ updatedSince: new Date("nope") }),
+    ).rejects.toMatchObject({
+      name: "PawPlacerInputError",
+      message:
+        "pets.list updatedSince must be a valid Date or an ISO-8601 string.",
+    });
+
+    await expect(client.pets.list({ speceis: "dog" } as never)).rejects.toThrow(
+      "Unknown pets.list param: speceis",
+    );
+    await expect(
+      client.pets.get(PET_ID, { public_only: true } as never),
+    ).rejects.toThrow("Unknown pets.get option: public_only");
+    await expect(client.pets.list({ limit: 0 })).rejects.toThrow(
+      "pets.list limit must be a whole number from 1 to 100",
+    );
+    await expect(client.pets.list({ status: [1] } as never)).rejects.toThrow(
+      "pets.list status must be a string or a list of strings.",
+    );
+    expect(stub.requests).toHaveLength(0);
+  });
+
+  it("takes a Date for updatedSince and leaves out blank filters", async () => {
+    stub.handler = () => ({ body: page([]) });
+
+    await stub.client().pets.list({
+      updatedSince: new Date("2026-11-01T12:00:00.000Z"),
+      search: " ",
+      status: [],
+    });
+
+    expect([...stub.requests[0].query]).toEqual([
+      ["updated_since", "2026-11-01T12:00:00.000Z"],
+    ]);
+  });
+
+  it("returns workspace fields as plain keys and checks the known ones", async () => {
+    stub.handler = () => ({
+      body: page([makePet({ favorite_toy: "Rope", kennel: 12 })]),
+    });
+
+    const { data } = await stub.client().pets.list();
+    expect(data[0]).toMatchObject({ favorite_toy: "Rope", kennel: 12 });
+
+    stub.handler = () => ({
+      body: page([makePet(), { ...makePet(), breed: "Lab" }]),
+    });
     await expect(stub.client().pets.list()).rejects.toThrow(
-      new PawPlacerResponseValidationError(
-        "pets[1].breed must be string[]",
-        undefined,
-      ).message,
+      "data[1].breed must be a list of strings.",
     );
   });
 
-  it("accepts empty-string enum fields and optional extras", async () => {
+  it("accepts a pet without the fields its form hides, but not without its core keys", async () => {
+    const {
+      breed: _breed,
+      photos: _photos,
+      microchip_id: _chip,
+      ...hidden
+    } = makePet();
+    stub.handler = () => ({ body: page([hidden]) });
+    expect((await stub.client().pets.list()).data[0]).not.toHaveProperty(
+      "breed",
+    );
+
+    const { visible_to_adopters: _visible, ...broken } = makePet();
+    stub.handler = () => ({ body: page([broken]) });
+    await expect(stub.client().pets.list()).rejects.toThrow(
+      "data[0].visible_to_adopters must be true or false.",
+    );
+  });
+});
+
+describe("legacy and closed values", () => {
+  it("reads a legacy pet whose core fields are null", async () => {
     stub.handler = () => ({
-      body: page("pets", [
-        makePet({ species: "", size: "", health: "" }),
-        { ...makePet(), hold_until: undefined, is_sample: undefined },
+      body: page([
+        makePet({
+          name: null,
+          species: null,
+          sex: null,
+          age_category: null,
+          status: null,
+        }),
       ]),
     });
 
-    const result = await stub.client().pets.list();
+    const [pet] = (await stub.client().pets.list()).data;
 
-    expect(result.data).toHaveLength(2);
+    expect(pet).toMatchObject({
+      name: null,
+      species: null,
+      sex: null,
+      age_category: null,
+      status: null,
+    });
+  });
+
+  it("reads staff-added temperaments and compatibilities as they are", async () => {
+    stub.handler = () => ({
+      body: makePet({
+        temperaments: ["playful", "Loves rides"],
+        good_with: ["Chickens"],
+      }),
+    });
+
+    expect(await stub.client().pets.get(PET_ID)).toMatchObject({
+      temperaments: ["playful", "Loves rides"],
+      good_with: ["Chickens"],
+    });
+  });
+
+  it.each([
+    [{ species: "dragon" }, "pet.species must be one of: dog, cat"],
+    [{ sex: "M" }, "pet.sex must be one of: male, female, unknown"],
+    [{ size: "xLarge" }, "pet.size must be one of: x_small"],
+    [
+      { health: "fine" },
+      "pet.health must be one of: unknown, poor, good, great.",
+    ],
+    [{ age_category: "youngest" }, "pet.age_category must be one of: baby"],
+    [
+      { birthday_estimated: undefined },
+      "pet.birthday_estimated must be true or false.",
+    ],
+    [
+      { status_change_notes: undefined },
+      "pet.status_change_notes must be a string or null.",
+    ],
+  ])("refuses a pet with %o", async (overrides, message) => {
+    stub.handler = () => ({ body: { ...makePet(), ...overrides } });
+
+    await expect(stub.client().pets.get(PET_ID)).rejects.toThrow(message);
   });
 });
 
 describe("pets.listAll", () => {
-  it("pages until hasMore is false", async () => {
+  it("pages by cursor until nextCursor is null, keeping the filters", async () => {
     stub.handler = (req) => {
-      const offset = Number(req.query.get("offset"));
+      const cursor = req.query.get("cursor");
       return {
-        body: page("pets", offset === 0 ? [makePet(), makePet({ id: PET_ID_2 })] : [makePet({ id: "p3" })], {
-          offset,
-          limit: 2,
-          total: 3,
-          hasMore: offset === 0,
-        }),
+        body: page(
+          cursor
+            ? [makePet({ id: "p3" })]
+            : [makePet(), makePet({ id: PET_ID_2 })],
+          {
+            limit: 2,
+            total: 3,
+            hasMore: !cursor,
+            nextCursor: cursor ? null : "opaque-2",
+          },
+        ),
       };
     };
 
     const ids: string[] = [];
-    for await (const pet of stub.client().pets.listAll({ status: "available", limit: 2 })) {
+    for await (const pet of stub
+      .client()
+      .pets.listAll({ status: ["available", "hold"], limit: 2 })) {
       ids.push(pet.id);
     }
 
     expect(ids).toEqual([PET_ID, PET_ID_2, "p3"]);
-    expect(stub.requests.map((r) => r.query.get("offset"))).toEqual(["0", "2"]);
-    expect(stub.requests[0].query.get("status")).toBe("available");
+    expect(stub.requests.map((r) => r.query.get("cursor"))).toEqual([
+      null,
+      "opaque-2",
+    ]);
+    expect(stub.requests.every((r) => !r.query.has("offset"))).toBe(true);
+    expect(stub.requests[1].query.getAll("status")).toEqual([
+      "available",
+      "hold",
+    ]);
+  });
+
+  it("asks for pages of 100 unless given a limit", async () => {
+    stub.handler = () => ({ body: page([]) });
+
+    for await (const _pet of stub.client().pets.listAll()) {
+      expect.unreachable();
+    }
+
+    expect(stub.requests[0].query.get("limit")).toBe("100");
+  });
+
+  it("refuses offset and cursor, which it manages itself", () => {
+    expect(() => stub.client().pets.listAll({ offset: 20 } as never)).toThrow(
+      "pets.listAll pages by itself: leave out offset and cursor",
+    );
   });
 });
 
 describe("pets.get", () => {
-  it("fetches by ID", async () => {
-    stub.handler = () => ({ body: makePet({ weight: "45lbs" }) });
-
-    const pet = await stub.client().pets.get(` ${PET_ID} `);
-
-    expect(stub.requests[0].path).toBe(`/api/pets/${PET_ID}`);
-    expect(stub.requests[0].headers["x-api-version"]).toBe("2.1.0");
-    expect(pet.weight).toBe("45lbs");
-    expect(pet.id).toBe(PET_ID);
-  });
-
-  it("fetches by custom_id, URL-encoding it", async () => {
+  it("fetches by ID or URL-encoded custom_id", async () => {
     stub.handler = () => ({ body: makePet() });
-
-    await stub.client().pets.get("DOG 2026/001");
-
-    expect(stub.requests[0].path).toBe("/api/pets/DOG%202026%2F001");
-  });
-
-  it("refetches a pet read by custom_id after it is updated", async () => {
-    stub.handler = () => ({ body: makePet(), headers: { "cache-control": "max-age=60" } });
     const pets = stub.client().pets;
 
-    await pets.get("DOG-1");
-    await pets.update(PET_ID, { description: "New bio" });
-    await pets.get("DOG-1");
+    const pet = await pets.get(` ${PET_ID} `);
+    await pets.get("DOG 2026/001");
 
-    expect(stub.requests.map((req) => `${req.method} ${req.path}`)).toEqual([
-      "GET /api/pets/DOG-1",
-      `PATCH /api/pets/${PET_ID}`,
-      "GET /api/pets/DOG-1",
+    expect(stub.requests.map((req) => req.path)).toEqual([
+      `/api/pets/${PET_ID}`,
+      "/api/pets/DOG%202026%2F001",
     ]);
+    expect(pet).toMatchObject({
+      id: PET_ID,
+      weight: "45lbs",
+      age_years: 1,
+      photos: ["https://example.com/max.jpg"],
+    });
+  });
+
+  it("sends include_internal and public_only only when asked", async () => {
+    stub.handler = ({ query }) => ({
+      body: makePet(
+        query.get("include_internal") === "true"
+          ? { microchip_id: "985112003456789" }
+          : {},
+      ),
+      headers: PUBLIC_ONLY,
+    });
+    const pets = stub.client().pets;
+
+    expect(
+      (await pets.get(PET_ID, { includeInternal: true })).microchip_id,
+    ).toBe("985112003456789");
+    await pets.get(PET_ID, { publicOnly: true });
+    await pets.get(PET_ID);
+
+    expect(stub.requests.map((req) => req.query.toString())).toEqual([
+      "include_internal=true",
+      "public_only=true",
+      "",
+    ]);
+  });
+
+  it("passes a public_only 404 through as pet_not_found", async () => {
+    stub.handler = () => ({
+      status: 404,
+      body: { error: "Pet not found", code: "pet_not_found" },
+    });
+
+    await expect(
+      stub.client().pets.get(PET_ID, { publicOnly: true }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: "pet_not_found",
+    });
   });
 
   it("rejects a blank ID without a request", async () => {
@@ -153,187 +370,143 @@ describe("pets.get", () => {
 });
 
 describe("pets.create", () => {
-  it("posts a trimmed payload with an automatic UUID idempotency key", async () => {
-    stub.handler = () => ({ status: 201, body: makePet() });
-
-    const pet = await stub.client().pets.create({
+  it("posts the pet as given, workspace fields included, with a UUID idempotency key", async () => {
+    stub.handler = () => ({ body: makePet() });
+    const input = {
       ...MINIMAL_PET_INPUT,
-      name: "  Max  ",
-      breed: [" Lab ", " "],
+      size: "x_small",
+      good_with: ["first_time_owners"],
       adoption_fee: 250,
-      description: "",
-      spayed: false,
-      custom_field_data: { has_yard: true },
-    });
+      description: null,
+      favorite_toy: "Rope",
+    } as const;
+
+    const pet = await stub.client().pets.create(input);
 
     const req = stub.requests[0];
     expect(req.method).toBe("POST");
     expect(req.path).toBe("/api/pets");
     expect(req.headers["idempotency-key"]).toMatch(UUID_PATTERN);
-    expect(req.headers["x-api-version"]).toBe("2.1.0");
-    expect(req.body).toEqual({
-      ...MINIMAL_PET_INPUT,
-      show_public: false,
-      name: "Max",
-      breed: ["Lab"],
-      adoption_fee: "250",
-      spayed: false,
-      custom_field_data: { has_yard: true },
-    });
+    expect(req.body).toEqual(input);
     expect(pet.id).toBe(PET_ID);
   });
 
-  it("sends a caller-provided idempotency key", async () => {
-    stub.handler = () => ({ status: 201, body: makePet() });
+  it("accepts a create answered with 201 or 200", async () => {
+    stub.sequence({ body: makePet() }, { status: 200, body: makePet() });
+    const client = stub.client();
 
-    await stub
-      .client()
-      .pets.create(MINIMAL_PET_INPUT, { idempotencyKey: "sync:ext-1" });
-
-    expect(stub.requests[0].headers["idempotency-key"]).toBe("sync:ext-1");
+    expect((await client.pets.create(MINIMAL_PET_INPUT)).id).toBe(PET_ID);
+    expect((await client.pets.create(MINIMAL_PET_INPUT)).id).toBe(PET_ID);
   });
 
-  it("sends alternative names, hold until, and tags, and clears them on update", async () => {
-    stub.handler = () => ({ status: 201, body: makePet({ alternative_names: "Bud", hold_until: "2099-01-31" }) });
+  it("creates from a pet it read, leaving read-only keys for the API to ignore", async () => {
+    stub.handler = () => ({ body: makePet() });
+    const pet = makePet();
 
-    const pet = await stub.client().pets.create({
-      ...MINIMAL_PET_INPUT,
-      status: "hold",
-      alternative_names: " Bud ",
-      hold_until: "2099-01-31",
-      tags: [" Urgent ", ""],
+    await stub.client().pets.create(pet as PetInput, {
+      idempotencyKey: "submission-42",
     });
-    await stub.client().pets.update(PET_ID, { alternative_names: "", hold_until: "", tags: [] });
 
-    expect(stub.requests[0].body).toMatchObject({
-      alternative_names: "Bud",
-      hold_until: "2099-01-31",
-      tags: ["Urgent"],
-    });
-    expect(stub.requests[1].body).toEqual({ alternative_names: "", hold_until: "", tags: [] });
-    expect(pet.alternative_names).toBe("Bud");
+    expect(stub.requests[0].body).toEqual(pet);
+    expect(stub.requests[0].headers["idempotency-key"]).toBe("submission-42");
   });
 
-  it("leaves size and health to the workspace pet form", async () => {
-    stub.handler = () => ({ status: 201, body: makePet() });
+  it.each(["name", "species", "sex", "age_category", "status"])(
+    "requires %s",
+    async (field) => {
+      await expect(
+        stub
+          .client()
+          .pets.create({ ...MINIMAL_PET_INPUT, [field]: " " } as never),
+      ).rejects.toThrow(`Pet is missing required fields: ${field}`);
+      expect(stub.requests).toHaveLength(0);
+    },
+  );
 
-    await stub.client().pets.create(MINIMAL_PET_INPUT);
-    await stub.client().pets.create({ ...MINIMAL_PET_INPUT, size: "small" });
-
-    expect(stub.requests[0].body).not.toHaveProperty("size");
-    expect(stub.requests[0].body).not.toHaveProperty("health");
-    expect(stub.requests[1].body).toMatchObject({ size: "small" });
-  });
-
-  it("preparePetCreate returns the exact body create sends, without a request", async () => {
-    stub.handler = () => ({ status: 201, body: makePet() });
-    const input = { ...MINIMAL_PET_INPUT, name: " Max ", adoption_fee: 90 };
-
-    const prepared = preparePetCreate(input);
-    await stub.client().pets.create(input);
-
-    expect(prepared).toEqual({ ...MINIMAL_PET_INPUT, adoption_fee: "90", show_public: false });
-    expect(stub.requests[0].body).toEqual(prepared);
-    expect(preparePetCreate({ ...MINIMAL_PET_INPUT, show_public: true }).show_public).toBe(true);
-    expect(() => preparePetCreate({ ...MINIMAL_PET_INPUT, nickname: "M" } as never)).toThrow(
-      "Unknown pet fields: nickname",
-    );
-  });
-
-  it.each([
-    ["name"],
-    ["species"],
-    ["age_category"],
-    ["sex"],
-    ["status"],
-  ])("requires %s", async (field) => {
-    const input = { ...MINIMAL_PET_INPUT, [field]: " " };
-    await expect(stub.client().pets.create(input as never)).rejects.toThrow(
-      `Pet is missing required fields: ${field}`,
-    );
-    expect(stub.requests).toHaveLength(0);
-  });
-
-  it("names every missing required field at once", () => {
-    expect(() => preparePetCreate({ name: "Max" } as never)).toThrow(
-      "Pet is missing required fields: species, age_category, sex, status",
-    );
-  });
-
-  it.each([
-    [{ breed: "Lab" }, "Pet breed must be an array of strings"],
-    [{ breed: ["Lab", 1] }, "Pet breed must be an array of strings"],
-    [{ description: 5 }, "Pet description must be a string"],
-    [{ adoption_fee: Number.NaN }, "Pet adoption_fee must be a finite number or string"],
-    [{ custom_field_data: [] }, "Pet custom_field_data must be an object"],
-    [{ spayed: "yes" }, "Pet spayed must be a boolean"],
-  ])("rejects malformed field %o", async (fields, message) => {
+  it("names every missing required field at once, and refuses a non-object", async () => {
     await expect(
-      stub.client().pets.create({ ...MINIMAL_PET_INPUT, ...fields } as never),
-    ).rejects.toThrow(message);
-  });
-
-  it("rejects an unrecognized privacy field instead of dropping it", async () => {
-    const input = { ...MINIMAL_PET_INPUT, showPublic: false };
-    await expect(stub.client().pets.create(input)).rejects.toThrow("Unknown pet fields: showPublic");
-    expect(stub.requests).toHaveLength(0);
-  });
-
-  it("rejects a non-object payload", async () => {
-    await expect(stub.client().pets.create(null as never)).rejects.toThrow(
-      "Pet create payload must be an object",
+      stub.client().pets.create({ name: "Max" } as never),
+    ).rejects.toThrow(
+      "Pet is missing required fields: species, sex, age_category, status",
     );
+    await expect(stub.client().pets.create(null as never)).rejects.toThrow(
+      "Pet must be an object",
+    );
+    expect(stub.requests).toHaveLength(0);
   });
 });
 
 describe("pets.update", () => {
-  it("patches only the given fields, URL-encoding the identifier", async () => {
+  it("patches the given keys, URL-encoding the identifier", async () => {
     stub.handler = () => ({ body: makePet() });
 
-    await stub.client().pets.update("DOG 2026/001", { description: " New bio " });
+    await stub.client().pets.update("DOG 2026/001", {
+      description: "New bio",
+      favorite_toy: null,
+    });
 
     const req = stub.requests[0];
     expect(req.method).toBe("PATCH");
     expect(req.path).toBe("/api/pets/DOG%202026%2F001");
-    expect(req.body).toEqual({ description: "New bio" });
+    expect(req.body).toEqual({ description: "New bio", favorite_toy: null });
     expect(req.headers["idempotency-key"]).toMatch(UUID_PATTERN);
   });
 
-  it("sends empty arrays and empty strings so fields can be cleared", async () => {
-    stub.handler = () => ({ body: makePet() });
-
-    await stub.client().pets.update(PET_ID, {
-      image_urls: [],
-      special_needs: [],
-      description: "",
-      intake_date: "  ",
-      adoption_fee: "",
+  it("sends back a pet it read with one field changed", async () => {
+    const pet = makePet();
+    stub.handler = () => ({
+      body: { ...pet, description: "Loves long walks" },
     });
+
+    const updated = await stub
+      .client()
+      .pets.update(pet.id, { ...pet, description: "Loves long walks" });
 
     expect(stub.requests[0].body).toEqual({
-      image_urls: [],
-      special_needs: [],
-      description: "",
-      intake_date: "",
-      adoption_fee: "",
+      ...pet,
+      description: "Loves long walks",
     });
+    expect(updated.description).toBe("Loves long walks");
   });
 
-  it("refuses to clear a required field and ignores null", async () => {
-    stub.handler = () => ({ body: makePet() });
-
+  it("refuses null for visible_to_adopters and template_id, which always have a value", async () => {
     await expect(
-      stub.client().pets.update(PET_ID, { name: " ", sex: "" as never, weight: "5lbs" }),
-    ).rejects.toThrow("Pet required fields can't be cleared: name, sex");
+      stub.client().pets.update(PET_ID, {
+        visible_to_adopters: null,
+        template_id: null,
+        weight: null,
+      } as never),
+    ).rejects.toThrow(
+      "Pet fields can't be cleared: visible_to_adopters, template_id",
+    );
     expect(stub.requests).toHaveLength(0);
-
-    await stub.client().pets.update(PET_ID, { status: null, weight: "5lbs" } as never);
-    expect(stub.requests[0].body).toEqual({ weight: "5lbs" });
   });
 
-  it("rejects an empty update", async () => {
+  it("sends back a legacy pet's null core fields for the API to compare", async () => {
+    const legacy = makePet({
+      name: null,
+      sex: null,
+      age_category: null,
+      status: null,
+    });
+    stub.handler = () => ({ body: { ...legacy, description: "Calm" } });
+
+    const updated = await stub
+      .client()
+      .pets.update(legacy.id, { ...legacy, description: "Calm" });
+
+    expect(stub.requests[0].body).toMatchObject({
+      name: null,
+      sex: null,
+      age_category: null,
+      status: null,
+    });
+    expect(updated.age_category).toBeNull();
+  });
+
+  it("refuses an empty update", async () => {
     await expect(stub.client().pets.update(PET_ID, {})).rejects.toThrow(
-      "Pet update payload must include at least one field",
+      "Pet changes must include at least one field",
     );
     await expect(
       stub.client().pets.update(PET_ID, { description: undefined }),
@@ -341,48 +514,33 @@ describe("pets.update", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
-  it("drops the cached detail for the returned pet", async () => {
-    let description = "old";
-    stub.handler = (req) => {
-      if (req.method === "PATCH") description = "new";
-      return {
-        body: makePet({ description }),
-        headers: { "cache-control": req.method === "GET" ? "max-age=60" : "no-store" },
-      };
-    };
-    const client = stub.client();
-
-    await client.pets.get(PET_ID);
-    await client.pets.update("custom-1", { description: "new" });
-    const pet = await client.pets.get(PET_ID);
-
-    expect(pet.description).toBe("new");
-    expect(stub.requests.map((r) => r.method)).toEqual(["GET", "PATCH", "GET"]);
-  });
-
-  it("sends expectedUpdatedAt as X-Expected-Updated-At alongside the idempotency key", async () => {
+  it("sends expectedUpdatedAt, a string or a Date, as X-Expected-Updated-At", async () => {
     stub.handler = () => ({ body: makePet() });
+    const pets = stub.client().pets;
 
-    await stub.client().pets.update(
+    await pets.update(
       PET_ID,
       { description: "new" },
       { expectedUpdatedAt: "2026-11-28T21:28:11.123456+00:00" },
     );
-
-    const req = stub.requests[0];
-    expect(req.headers["x-expected-updated-at"]).toBe(
-      "2026-11-28T21:28:11.123456+00:00",
+    await pets.update(
+      PET_ID,
+      { description: "new" },
+      { expectedUpdatedAt: new Date("2026-11-28T21:28:11.123Z") },
     );
-    expect(req.headers["idempotency-key"]).toMatch(UUID_PATTERN);
-    expect(req.body).toEqual({ description: "new" });
-  });
+    await pets.update(
+      PET_ID,
+      { description: "new" },
+      { expectedUpdatedAt: " " },
+    );
 
-  it("omits X-Expected-Updated-At when no expectedUpdatedAt is given", async () => {
-    stub.handler = () => ({ body: makePet() });
-
-    await stub.client().pets.update(PET_ID, { description: "new" }, { expectedUpdatedAt: " " });
-
-    expect(stub.requests[0].headers["x-expected-updated-at"]).toBeUndefined();
+    expect(
+      stub.requests.map((req) => req.headers["x-expected-updated-at"]),
+    ).toEqual([
+      "2026-11-28T21:28:11.123456+00:00",
+      "2026-11-28T21:28:11.123Z",
+      undefined,
+    ]);
   });
 
   it("throws PawPlacerStaleUpdateError with the current updated_at on 412 stale_update, without retrying", async () => {
@@ -396,14 +554,17 @@ describe("pets.update", () => {
       },
     });
 
-    const error = await stub
+    const pending = stub
       .client()
-      .pets.update(PET_ID, { description: "new" }, { expectedUpdatedAt: "2026-11-28T21:28:11.123456+00:00" })
-      .catch((e: unknown) => e);
+      .pets.update(
+        PET_ID,
+        { description: "new" },
+        { expectedUpdatedAt: "2026-11-28T21:28:11.123456+00:00" },
+      );
 
-    expect(error).toBeInstanceOf(PawPlacerStaleUpdateError);
-    expect(error).toBeInstanceOf(PawPlacerApiError);
-    expect(error).toMatchObject({
+    await expect(pending).rejects.toBeInstanceOf(PawPlacerApiError);
+    await expect(pending).rejects.toMatchObject({
+      name: "PawPlacerStaleUpdateError",
       status: 412,
       code: "stale_update",
       requestId: "req-412",
@@ -412,150 +573,129 @@ describe("pets.update", () => {
     expect(stub.requests).toHaveLength(1);
   });
 
-  it("re-reads the pet from the API after a stale update instead of the cache", async () => {
-    stub.handler = (req) =>
-      req.method === "PATCH"
-        ? {
-            status: 412,
-            body: { error: "Stale", code: "stale_update", current_updated_at: "2026-11-28T21:30:00Z" },
-          }
-        : {
-            body: makePet({ updated_at: "2026-11-28T21:30:00Z" }),
-            headers: { "cache-control": "max-age=60" },
-          };
-    const client = stub.client();
-
-    await client.pets.get(PET_ID);
-    await client.pets
-      .update(PET_ID, { description: "new" }, { expectedUpdatedAt: "2026-11-28T21:28:00Z" })
-      .catch(() => undefined);
-    await client.pets.get(PET_ID);
-
-    expect(stub.requests.map((r) => r.method)).toEqual(["GET", "PATCH", "GET"]);
-  });
-
   it("keeps other 412 responses as plain PawPlacerApiError", async () => {
-    stub.handler = () => ({ status: 412, body: { error: "Nope", code: "other" } });
+    stub.handler = () => ({
+      status: 412,
+      body: { error: "Nope", code: "other" },
+    });
 
-    const error = await stub.client().pets.update(PET_ID, { description: "new" }).catch((e: unknown) => e);
-
-    expect(error).toBeInstanceOf(PawPlacerApiError);
-    expect(error).not.toBeInstanceOf(PawPlacerStaleUpdateError);
+    await expect(
+      stub.client().pets.update(PET_ID, { description: "new" }),
+    ).rejects.toMatchObject({ name: "PawPlacerApiError", code: "other" });
   });
 });
 
 describe("pets.getForm", () => {
-  it("returns the workspace form with its fields, statuses, and species", async () => {
-    const fields = [{ field_key: "favorite_toy", label: "Favorite toy", field_type: "text", required: false }];
-    stub.handler = () => ({
-      body: makePetFormBody({ custom_fields: fields }),
-      headers: { "cache-control": "private, max-age=60" },
-    });
-    const pets = stub.client().pets;
+  it("returns the workspace name and the fields, with options as values and labels", async () => {
+    const fields = [
+      makeField({
+        key: "size",
+        label: "Size",
+        type: "select",
+        options: [
+          { value: "x_small", label: "Extra Small" },
+          { value: "small", label: "Small" },
+        ],
+      }),
+      makeField({
+        key: "breed",
+        label: "Breed",
+        type: "multi_select",
+        options_by_species: {
+          dog: [{ value: "Labrador Retriever", label: "Labrador Retriever" }],
+        },
+      }),
+      makeField({ key: "microchip_id", label: "Microchip", internal: true }),
+    ];
+    stub.handler = () => ({ body: makePetFormBody({ fields }) });
 
-    expect(await pets.getForm()).toEqual({
-      fields,
+    expect(await stub.client().pets.getForm()).toEqual({
       workspace: { name: "Demo Rescue" },
-      statuses: [{ id: "status-1", name: "available", label: "Available", care_state: "in_care" }],
-      supported_species: ["cat", "dog"],
+      fields,
     });
-    await pets.getForm();
-    expect(stub.requests).toHaveLength(1);
     expect(stub.requests[0].path).toBe("/api/pets/custom-fields");
+    expect([...stub.requests[0].query]).toEqual([]);
   });
 
-  it("refetches the form after invalidateCache(\"pets:form\")", async () => {
-    stub.handler = () => ({
-      body: makePetFormBody(),
-      headers: { "cache-control": "max-age=60" },
-    });
-    const client = stub.client();
-
-    await client.pets.getForm();
-    client.invalidateCache("pets:form");
-    await client.pets.getForm();
-
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it("loads the assigned form for a pet UUID or custom_id on every call", async () => {
-    const record = { id: PET_ID, species: "cat", updated_at: "2026-11-01T03:04:05.123456+00:00" };
-    stub.handler = () => ({
-      body: makePetFormBody({ record }),
-      headers: { "cache-control": "max-age=60" },
-    });
-    const pets = stub.client().pets;
-
-    expect(await pets.getForm("CAT 04")).toMatchObject({ record });
-    await pets.getForm("CAT 04");
-    expect(stub.requests.map((req) => req.query.get("pet"))).toEqual(["CAT 04", "CAT 04"]);
-  });
-
-  it("rejects a pet's form response without its record or its updated_at", async () => {
+  it("loads the form a pet uses by its template_id", async () => {
     stub.handler = () => ({ body: makePetFormBody() });
-    await expect(stub.client().pets.getForm("DOG-04")).rejects.toThrow(
-      "pet form response.record must be an object",
-    );
+    const pet = makePet();
 
-    stub.handler = () => ({
-      body: makePetFormBody({ record: { id: PET_ID, species: "dog", updated_at: null } }),
+    await stub.client().pets.getForm(pet.template_id);
+
+    expect([...stub.requests[0].query]).toEqual([
+      ["template", pet.template_id],
+    ]);
+  });
+
+  it("refuses a pet ID or custom_id in place of a template ID", async () => {
+    await expect(stub.client().pets.getForm("DOG-2026-001")).rejects.toThrow(
+      "pets.getForm takes a form's template ID, such as a pet's template_id, not a pet ID",
+    );
+    expect(stub.requests).toHaveLength(0);
+  });
+
+  it("returns every status, marking the ones a write can't set", async () => {
+    const status = makeField({
+      key: "status",
+      label: "Status",
+      type: "select",
+      required: true,
+      options: [
+        { value: "available", label: "Available" },
+        { value: "adopted", label: "Adopted", settable: false },
+      ],
     });
-    await expect(stub.client().pets.getForm("DOG-04")).rejects.toThrow(
-      "record.updated_at must be string",
-    );
+    stub.handler = () => ({ body: makePetFormBody({ fields: [status] }) });
+
+    const form = await stub.client().pets.getForm();
+
+    expect(
+      form.fields[0].options
+        ?.filter((option) => option.settable !== false)
+        .map((option) => option.value),
+    ).toEqual(["available"]);
   });
 
-  it("checks that field options are a list of strings", async () => {
-    const field = { field_key: "size", label: "Size", field_type: "select", required: false };
-    stub.handler = () => ({
-      body: makePetFormBody({ custom_fields: [{ ...field, options: ["small", "large"] }, { ...field, options: null }] }),
-    });
-    const { fields } = await stub.client().pets.getForm();
-    expect(fields.map((item) => item.options)).toEqual([["small", "large"], null]);
+  it.each([
+    [
+      { fields: [{ ...makeField(), options: ["small"] }] },
+      "fields[0].options[0] must be an object",
+    ],
+    [
+      { fields: [{ ...makeField(), required: undefined }] },
+      "fields[0].required must be true or false.",
+    ],
+    [
+      {
+        fields: [
+          {
+            ...makeField(),
+            options_by_species: { dog: [{ value: 1, label: "x" }] },
+          },
+        ],
+      },
+      "options_by_species.dog[0].value must be a string.",
+    ],
+    [{ workspace: undefined }, "pet form response.workspace must be an object"],
+    [
+      { fields: [{ ...makeField(), type: "textarea" }] },
+      "fields[0].type must be one of: text, long_text",
+    ],
+    [
+      {
+        fields: [
+          {
+            ...makeField(),
+            options: [{ value: "a", label: "A", settable: true }],
+          },
+        ],
+      },
+      "fields[0].options[0].settable must be false.",
+    ],
+  ])("rejects a malformed form %#", async (overrides, message) => {
+    stub.handler = () => ({ body: makePetFormBody(overrides) });
 
-    stub.handler = () => ({ body: makePetFormBody({ custom_fields: [{ ...field, options: [1] }] }) });
-    await expect(stub.client().pets.getForm()).rejects.toThrow(
-      "custom_fields[0].options must be string[] (optional)|null",
-    );
+    await expect(stub.client().pets.getForm()).rejects.toThrow(message);
   });
-
-  it.each(["workspace", "statuses", "supported_species"])(
-    "rejects a form response without %s",
-    async (key) => {
-      const body: Record<string, unknown> = makePetFormBody();
-      delete body[key];
-      stub.handler = () => ({ body });
-
-      await expect(stub.client().pets.getForm()).rejects.toBeInstanceOf(
-        PawPlacerResponseValidationError,
-      );
-    },
-  );
-
-  it("rejects a malformed field definition", async () => {
-    stub.handler = () => ({
-      body: makePetFormBody({ custom_fields: [{ field_key: "x", label: "X", field_type: "text" }] }),
-    });
-
-    await expect(stub.client().pets.getForm()).rejects.toThrow(
-      "custom_fields[0].required must be boolean",
-    );
-  });
-});
-
-it("keeps authorized internal reads separate from regular cached pet reads", async () => {
-  stub.handler = ({ query }) => ({
-    body: makePet(query.get("include_internal") === "true"
-      ? { internal_custom_field_data: { intake_pathway: "Stray" } }
-      : {}),
-    headers: { "cache-control": "max-age=60" },
-  });
-  const api = stub.client().pets;
-
-  await api.get(PET_ID);
-  expect(await api.get(PET_ID, { includeInternal: true })).toMatchObject({
-    internal_custom_field_data: { intake_pathway: "Stray" },
-  });
-  expect(await api.get(PET_ID)).not.toHaveProperty("internal_custom_field_data");
-  expect(stub.requests).toHaveLength(2);
 });

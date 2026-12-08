@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PawPlacerClient } from "../src/client";
+import { PawPlacerClient, runsInBrowser } from "../src/client";
 import {
-  PawPlacerApiError,
+  apiErrorFrom,
+  PawPlacerError,
+  PawPlacerInputError,
   PawPlacerResponseValidationError,
 } from "../src/errors";
+import { responseMeta } from "../src/response-meta";
 import { API_VERSION, SDK_VERSION } from "../src/version";
 import {
   MINIMAL_PET_INPUT,
-  PET_ID,
   makePet,
+  PET_ID,
   page,
   useStubServer,
 } from "./helpers";
@@ -21,54 +24,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("request budgets", () => {
-  it("retries a timed out create with the same idempotency key", async () => {
-    let attempt = 0;
-    stub.handler = async () => {
-      if (attempt++ === 0) await new Promise((resolve) => setTimeout(resolve, 160));
-      return { body: makePet() };
-    };
-
-    const pet = await stub.client({ timeout: 70, totalTimeout: 500 })
-      .pets.create(MINIMAL_PET_INPUT);
-
-    expect(pet.id).toBe(PET_ID);
-    expect(stub.requests).toHaveLength(2);
-    const firstKey = stub.requests[0].headers["idempotency-key"];
-    expect(firstKey).toBeTruthy();
-    expect(stub.requests[1].headers["idempotency-key"]).toBe(firstKey);
-  });
-
-  it("leaves room to retry when only the per-attempt timeout is set", async () => {
-    let attempt = 0;
-    stub.handler = async () => {
-      if (attempt++ === 0) await new Promise((resolve) => setTimeout(resolve, 160));
-      return { body: makePet() };
-    };
-
-    const pet = await stub.client({ timeout: 70 }).pets.get(PET_ID);
-
-    expect(pet.id).toBe(PET_ID);
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it("returns a rate limit error immediately when Retry-After exceeds the budget", async () => {
-    stub.handler = () => ({
-      status: 429,
-      body: { code: "rate_limited", error: "Wait" },
-      headers: { "retry-after": "60" },
-    });
-
-    await expect(stub.client({ totalTimeout: 500 }).pets.getForm())
-      .rejects.toMatchObject({ status: 429, retryAfterMs: 60_000 });
-    expect(stub.requests).toHaveLength(1);
-  });
-});
-
 describe("construction", () => {
   it("reads PAWPLACER_API_KEY when apiKey is omitted", async () => {
     vi.stubEnv("PAWPLACER_API_KEY", "  env-key  ");
-    stub.handler = () => ({ body: page("pets", []) });
+    stub.handler = () => ({ body: page([]) });
 
     await new PawPlacerClient({ apiUrl: stub.url }).pets.list();
 
@@ -77,24 +36,85 @@ describe("construction", () => {
 
   it("throws when no API key is available", () => {
     vi.stubEnv("PAWPLACER_API_KEY", "");
-    expect(() => new PawPlacerClient()).toThrow("PawPlacer API key is required");
+    expect(() => new PawPlacerClient()).toThrow(
+      expect.objectContaining({
+        name: "PawPlacerInputError",
+        code: "api_key_required",
+      }),
+    );
     expect(() => new PawPlacerClient({ apiKey: "   " })).toThrow(
       "PawPlacer API key is required",
     );
   });
 
-  it("refuses to run in a browser unless allowBrowser is set", () => {
-    vi.stubGlobal("window", {});
-    expect(() => new PawPlacerClient({ apiKey: "key" })).toThrow(
-      "must run on the server",
-    );
+  it("reads PAWPLACER_API_URL when apiUrl is omitted", async () => {
+    vi.stubEnv("PAWPLACER_API_URL", `${stub.url}/`);
+    stub.handler = () => ({ body: page([]) });
+
+    await new PawPlacerClient({ apiKey: "test-key" }).pets.list();
+
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it.each([
+    "https://www.pawplacer.com",
+    "https://staging.pawplacer.com/",
+    "http://localhost:3000",
+    "http://127.0.0.1:54321",
+    "http://[::1]:3000",
+  ])("accepts apiUrl %s", (apiUrl) => {
     expect(
-      () => new PawPlacerClient({ apiKey: "key", allowBrowser: true }),
+      () => new PawPlacerClient({ apiKey: "test-key", apiUrl }),
     ).not.toThrow();
   });
 
+  it.each([
+    [{ apiUrl: "www.pawplacer.com" }, "invalid_api_url"],
+    [{ apiUrl: "ftp://pawplacer.com" }, "invalid_api_url"],
+    [{ apiUrl: "http://www.pawplacer.com" }, "invalid_api_url"],
+    [{ apiUrl: "http://192.168.1.20:3000" }, "invalid_api_url"],
+    [{ apiKey: "ppk_live_abc…" }, "invalid_api_key"],
+    [{ apiKey: "ppk live" }, "invalid_api_key"],
+    [{ timeout: 0 }, "invalid_input"],
+    [{ timeout: 99_999_999_999 }, "invalid_input"],
+    [{ maxRetries: -1 }, "invalid_input"],
+    [{ maxRetries: 1.5 }, "invalid_input"],
+    [{ fetch: "fetch" }, "invalid_input"],
+    [{ debug: "yes" }, "invalid_input"],
+  ])("refuses %o with a PawPlacerInputError", (config, code) => {
+    expect(
+      () => new PawPlacerClient({ apiKey: "test-key", ...(config as object) }),
+    ).toThrow(expect.objectContaining({ name: "PawPlacerInputError", code }));
+  });
+
+  it("says http works only for loopback hosts", () => {
+    expect(
+      () =>
+        new PawPlacerClient({ apiKey: "k", apiUrl: "http://api.example.com" }),
+    ).toThrow("http works only for localhost, 127.0.0.1, and [::1]");
+  });
+
+  it.each([
+    [{ retryLimit: 1 }, "retryLimit is now maxRetries."],
+    [
+      { retryBackoffLimit: 1 },
+      "retryBackoffLimit is gone: timeout covers the whole call",
+    ],
+    [
+      { allowBrowser: true },
+      "allowBrowser is gone: the SDK runs only on a server",
+    ],
+    [{ dangerouslyAllowBrowser: true }, "dangerouslyAllowBrowser is gone"],
+    [{ cache: false }, "cache is gone: every call reads from the API"],
+    [{ apiKy: "x" }, "Unknown PawPlacerClient option: apiKy."],
+  ])("refuses option %o and says what to use", (config, message) => {
+    expect(
+      () => new PawPlacerClient({ apiKey: "test-key", ...(config as object) }),
+    ).toThrow(message);
+  });
+
   it("sends auth, accept, user-agent, and API version headers and strips trailing slashes", async () => {
-    stub.handler = () => ({ body: page("pets", []) });
+    stub.handler = () => ({ body: page([]) });
 
     await stub.client({ apiUrl: `${stub.url}///` }).pets.list();
 
@@ -104,18 +124,236 @@ describe("construction", () => {
     expect(headers.accept).toBe("application/json");
     expect(headers["user-agent"]).toBe(`pawplacer-sdk/${SDK_VERSION}`);
     expect(headers["x-api-version"]).toBe(API_VERSION);
+    expect(API_VERSION).toBe("3.0.0");
   });
 
-  it("sends the API version on every endpoint", async () => {
-    stub.handler = () => ({ body: { ...page("people", []), type: "adopter" } });
+  it("sends JSON bodies with a content type, and refuses a body that isn't JSON before sending", async () => {
+    stub.handler = () => ({ body: makePet() });
+    const client = stub.client();
 
-    await stub.client().people.list({ type: "adopter" });
+    await client.pets.create(MINIMAL_PET_INPUT);
+    expect(stub.requests[0].headers["content-type"]).toBe("application/json");
 
-    expect(stub.requests[0].headers["x-api-version"]).toBe(API_VERSION);
+    await expect(
+      client.pets.create({ ...MINIMAL_PET_INPUT, chip: 10n }),
+    ).rejects.toBeInstanceOf(PawPlacerInputError);
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it.each(["2026-01-01T00:00:00Z ✓", "2026-01-01\nT00:00:00Z"])(
+    "refuses header value %j before calling fetch, without retrying",
+    async (expectedUpdatedAt) => {
+      const spy = vi.fn<typeof fetch>((input, init) => fetch(input, init));
+
+      await expect(
+        stub
+          .client({ fetch: spy })
+          .pets.update(PET_ID, { name: "Max" }, { expectedUpdatedAt }),
+      ).rejects.toMatchObject({
+        name: "PawPlacerInputError",
+        code: "invalid_input",
+        retryable: false,
+        message: expect.stringContaining("X-Expected-Updated-At"),
+      });
+      expect(spy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("explains removed call options before sending anything", async () => {
+    const client = stub.client();
+
+    await expect(
+      client.pets.get(PET_ID, { forceRefresh: true } as never),
+    ).rejects.toThrow("forceRefresh is gone: every call reads from the API.");
+    await expect(
+      client.pets.create(MINIMAL_PET_INPUT, { idempotencyKey: false } as never),
+    ).rejects.toThrow("idempotencyKey: false is gone: every write sends a key");
+    await expect(
+      client.pets.update(PET_ID, { name: "Max" }, { retry: false } as never),
+    ).rejects.toThrow("retry is gone: every write sends an idempotency key");
+    await expect(client.pets.list(undefined, { timeout: 0 })).rejects.toThrow(
+      "pets.list timeout must be a whole number",
+    );
+    await expect(
+      client.pets.list(undefined, { signal: "stop" } as never),
+    ).rejects.toThrow("pets.list signal must be an AbortSignal");
+    expect(stub.requests).toHaveLength(0);
+  });
+});
+
+describe("server-only guard", () => {
+  const node = { process: { versions: { node: "22.12.0" } } };
+
+  it.each([
+    ["Node", node],
+    ["Node with jsdom", { ...node, window: {}, document: {} }],
+    [
+      "Node with happy-dom",
+      {
+        ...node,
+        window: {},
+        document: {},
+        navigator: { userAgent: "HappyDOM" },
+      },
+    ],
+    ["Bun", { Bun: {}, process: { versions: { bun: "1.2.0" } } }],
+    ["Deno", { Deno: {}, window: {} }],
+    ["Vercel Edge", { EdgeRuntime: "edge-runtime", self: {} }],
+    [
+      "Cloudflare Workers",
+      { navigator: { userAgent: "Cloudflare-Workers" }, self: {} },
+    ],
+    ["an unknown server runtime", {}],
+  ])("allows %s", (_runtime, scope) => {
+    expect(runsInBrowser(scope)).toBe(false);
+  });
+
+  it.each([
+    [
+      "a browser page",
+      { window: {}, document: {}, navigator: { userAgent: "Mozilla/5.0" } },
+    ],
+    [
+      "a Web Worker",
+      { WorkerGlobalScope: class {}, importScripts() {}, self: {} },
+    ],
+    ["a service worker", { importScripts() {}, self: {} }],
+  ])("refuses %s", (_runtime, scope) => {
+    expect(runsInBrowser(scope)).toBe(true);
+  });
+
+  it("lets a jsdom test environment construct the client", () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", {});
+    expect(() => new PawPlacerClient({ apiKey: "key" })).not.toThrow();
+  });
+
+  it("refuses with browser_not_allowed when the runtime is a browser", () => {
+    vi.stubGlobal("process", undefined);
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", {});
+    let error: unknown;
+    try {
+      new PawPlacerClient({ apiKey: "key" });
+    } catch (caught) {
+      error = caught;
+    }
+    vi.unstubAllGlobals();
+    expect(error).toMatchObject({
+      name: "PawPlacerInputError",
+      code: "browser_not_allowed",
+    });
+  });
+});
+
+describe("API version", () => {
+  it("refuses a response from an API that doesn't speak 3.x", async () => {
+    stub.handler = () => ({
+      body: page([]),
+      headers: { "x-api-version": "2.1.0", "x-request-id": "req_old" },
+    });
+
+    await expect(stub.client().pets.list()).rejects.toMatchObject({
+      name: "PawPlacerResponseValidationError",
+      code: "invalid_response",
+      requestId: "req_old",
+      message:
+        "This PawPlacer API doesn't support SDK 3 yet: it answered with API version 2.1.0.",
+    });
+  });
+
+  it("puts a write's idempotency key on the version error, since an old API may have saved it", async () => {
+    stub.handler = () => ({
+      body: makePet(),
+      headers: { "x-api-version": "2.1.0" },
+    });
+
+    await expect(
+      stub.client().pets.create(MINIMAL_PET_INPUT, { idempotencyKey: "job-1" }),
+    ).rejects.toMatchObject({
+      code: "invalid_response",
+      idempotencyKey: "job-1",
+    });
+  });
+
+  it("fails closed on a 2xx without an API version", async () => {
+    stub.handler = () => ({
+      body: page([]),
+      headers: { "x-api-version": "" },
+    });
+
+    await expect(stub.client().pets.list()).rejects.toMatchObject({
+      code: "invalid_response",
+      message: expect.stringContaining("didn't say which API version answered"),
+    });
+  });
+
+  it("refuses a newer major and says to upgrade", async () => {
+    stub.handler = () => ({
+      body: makePet(),
+      headers: { "x-api-version": "4.0.0" },
+    });
+
+    await expect(stub.client().pets.get(PET_ID)).rejects.toThrow(
+      `answered with API version 4.0.0, and pawplacer-sdk ${SDK_VERSION} speaks version 3. Upgrade pawplacer-sdk.`,
+    );
+  });
+
+  it("refuses an old API's error the same way, so its v2 message can't mislead", async () => {
+    stub.handler = () => ({
+      status: 400,
+      body: {
+        error: "Unknown field: visible_to_adopters",
+        code: "validation_failed",
+      },
+      headers: { "x-api-version": "2.1.0" },
+    });
+
+    await expect(stub.client().pets.create(MINIMAL_PET_INPUT)).rejects.toThrow(
+      "doesn't support SDK 3 yet",
+    );
+  });
+
+  it("passes through an error without a version, such as a gateway's", async () => {
+    stub.handler = () => ({
+      status: 404,
+      raw: "Not Found",
+      headers: { "x-api-version": "" },
+    });
+
+    await expect(stub.client().pets.get(PET_ID)).rejects.toMatchObject({
+      status: 404,
+      code: "http_404",
+    });
+  });
+
+  it("accepts any 3.x version, contracts included", async () => {
+    stub.handler = (req) =>
+      req.path === "/api/contracts"
+        ? { body: { type: "adopter", content: "# Terms", updated_at: null } }
+        : { body: makePet(), headers: { "x-api-version": "3.4.1" } };
+    const client = stub.client();
+
+    expect((await client.pets.get(PET_ID)).id).toBe(PET_ID);
+    expect((await client.contracts.get("adopter")).content).toBe("# Terms");
+    expect(stub.requests[1].headers["x-api-version"]).toBe("3.0.0");
+  });
+
+  it("refuses a contract from an API older than 3", async () => {
+    stub.handler = () => ({
+      body: { type: "adopter", content: "# Terms", updated_at: null },
+      headers: { "x-api-version": "2.1.0" },
+    });
+
+    await expect(stub.client().contracts.get("adopter")).rejects.toMatchObject({
+      code: "invalid_response",
+    });
   });
 });
 
 describe("errors", () => {
+  const headers = (init: Record<string, string> = {}) => new Headers(init);
+
   it("throws PawPlacerApiError with the API's message, code, status, and request ID", async () => {
     stub.handler = () => ({
       status: 403,
@@ -126,129 +364,222 @@ describe("errors", () => {
         request_id: "req_123",
       },
     });
+    const pending = stub.client().pets.list();
 
-    const error = await stub
-      .client()
-      .pets.list()
-      .catch((e: unknown) => e);
-
-    expect(error).toBeInstanceOf(PawPlacerApiError);
-    expect(error).toMatchObject({
+    await expect(pending).rejects.toBeInstanceOf(PawPlacerError);
+    await expect(pending).rejects.toMatchObject({
+      name: "PawPlacerApiError",
       message: "Public API access is unavailable while sample data is active.",
       code: "sample_workspace_unavailable",
       status: 403,
       requestId: "req_123",
+      retryable: false,
+      details: [],
     });
   });
 
-  it("keeps validation details from the error body", async () => {
+  it.each([
+    [408, true],
+    [429, true],
+    [500, true],
+    [502, true],
+    [503, true],
+    [504, true],
+    [501, false],
+    [400, false],
+    [404, false],
+    [409, false],
+    [413, false],
+  ])("marks HTTP %s retryable: %s", (status, retryable) => {
+    expect(apiErrorFrom({ error: "x" }, status, headers()).retryable).toBe(
+      retryable,
+    );
+  });
+
+  it("uses http_<status> as the code when the error body has none", () => {
+    expect(apiErrorFrom({ error: "busy" }, 503, headers()).code).toBe(
+      "http_503",
+    );
+    expect(
+      apiErrorFrom({ error: "x", code: "pet_not_found" }, 404, headers()).code,
+    ).toBe("pet_not_found");
+    expect(apiErrorFrom(undefined, 502, headers()).message).toBe(
+      "The PawPlacer API answered with HTTP 502.",
+    );
+  });
+
+  it("leaves requestId undefined when neither the body nor the headers have one", () => {
+    expect(
+      apiErrorFrom({ error: "x" }, 400, headers()).requestId,
+    ).toBeUndefined();
+  });
+
+  it("exposes the refused fields, hint, and docs", async () => {
     stub.handler = () => ({
       status: 400,
       body: {
-        error: "Validation failed",
+        error: "Validation failed: name - is required",
         code: "validation_failed",
         request_id: "req_1",
-        details: [{ path: "name", message: "Required" }],
-        docs: "https://pawplacer.com/docs/integrations/api-post",
+        details: [
+          { field: "name", error: "is required" },
+          {
+            field: "pets[0].create.species",
+            error: "must be one of: dog, cat",
+          },
+        ],
+        hint: "Send every required field.",
+        docs: "https://www.pawplacer.com/docs/integrations/api-post",
+      },
+    });
+    const pending = stub.client().pets.create(MINIMAL_PET_INPUT);
+
+    await expect(pending).rejects.toMatchObject({
+      code: "validation_failed",
+      details: [
+        { field: "name", error: "is required" },
+        { field: "pets[0].create.species", error: "must be one of: dog, cat" },
+      ],
+      hint: "Send every required field.",
+      docs: "https://www.pawplacer.com/docs/integrations/api-post",
+    });
+    await expect(pending).rejects.not.toHaveProperty("apiError");
+  });
+
+  it("keeps only the details it can read", () => {
+    const error = apiErrorFrom(
+      {
+        error: "Validation failed",
+        details: [
+          { field: "email", error: "is required" },
+          "junk",
+          { field: "name" },
+        ],
+      },
+      400,
+      headers(),
+    );
+
+    expect(error.details).toEqual([{ field: "email", error: "is required" }]);
+  });
+
+  it("passes a 413 through as payload_too_large, without retrying", async () => {
+    stub.handler = () => ({
+      status: 413,
+      body: {
+        error: "The request body is too large.",
+        code: "payload_too_large",
       },
     });
 
-    const error = (await stub
-      .client()
-      .pets.create(MINIMAL_PET_INPUT)
-      .catch((e: unknown) => e)) as PawPlacerApiError;
+    await expect(
+      stub.client().pets.create(MINIMAL_PET_INPUT),
+    ).rejects.toMatchObject({
+      name: "PawPlacerApiError",
+      status: 413,
+      code: "payload_too_large",
+      retryable: false,
+    });
+    expect(stub.requests).toHaveLength(1);
+  });
 
-    expect(error.code).toBe("validation_failed");
-    expect(error.apiError.details).toEqual([
-      { path: "name", message: "Required" },
-    ]);
-    expect(error.apiError.docs).toContain("api-post");
+  it("reports a connection dropped mid-response as a retryable network error", async () => {
+    stub.handler = () => ({ dropMidBody: true });
+
+    await expect(
+      stub.client({ maxRetries: 0 }).pets.list(),
+    ).rejects.toMatchObject({
+      name: "PawPlacerConnectionError",
+      code: "network_error",
+      retryable: true,
+    });
+  });
+
+  it("throws PawPlacerConnectionError when the API can't be reached", async () => {
+    const client = new PawPlacerClient({
+      apiKey: "test-key",
+      apiUrl: "http://127.0.0.1:9",
+      maxRetries: 0,
+    });
+
+    await expect(client.pets.list()).rejects.toMatchObject({
+      name: "PawPlacerConnectionError",
+      code: "network_error",
+      retryable: true,
+    });
+  });
+
+  it("throws PawPlacerResponseValidationError with the request ID for a 2xx body that isn't JSON", async () => {
+    stub.handler = () => ({
+      raw: "<html>",
+      headers: { "x-request-id": "req_html" },
+    });
+    const pending = stub.client().pets.create(MINIMAL_PET_INPUT);
+
+    await expect(pending).rejects.toBeInstanceOf(
+      PawPlacerResponseValidationError,
+    );
+    await expect(pending).rejects.toMatchObject({
+      code: "invalid_response",
+      requestId: "req_html",
+      retryable: false,
+      payload: "<html>",
+      idempotencyKey: stub.requests[0].headers["idempotency-key"],
+    });
+  });
+
+  it("throws PawPlacerInputError for an invalid argument, without a request", async () => {
+    await expect(stub.client().pets.get("  ")).rejects.toMatchObject({
+      name: "PawPlacerInputError",
+      code: "invalid_input",
+      retryable: false,
+    });
+    expect(stub.requests).toHaveLength(0);
   });
 
   it("wraps non-JSON error responses, using the x-request-id header", async () => {
     stub.handler = () => ({
       status: 404,
-      headers: { "content-type": "text/html", "x-request-id": "req_gw" },
+      raw: "<html>",
+      headers: { "x-request-id": "req_gw" },
     });
 
-    const error = (await stub
-      .client()
-      .pets.get(PET_ID)
-      .catch((e: unknown) => e)) as PawPlacerApiError;
-
-    expect(error).toBeInstanceOf(PawPlacerApiError);
-    expect(error.status).toBe(404);
-    expect(error.code).toBe("http_404");
-    expect(error.requestId).toBe("req_gw");
+    await expect(stub.client().pets.get(PET_ID)).rejects.toMatchObject({
+      name: "PawPlacerApiError",
+      status: 404,
+      code: "http_404",
+      requestId: "req_gw",
+    });
   });
 
   it("throws PawPlacerResponseValidationError for an unexpected 2xx body", async () => {
-    stub.handler = () => ({ body: { pets: "nope" } });
+    stub.handler = () => ({ body: { pets: [] } });
 
-    const error = (await stub
-      .client()
-      .pets.list()
-      .catch((e: unknown) => e)) as PawPlacerResponseValidationError;
+    await expect(stub.client().pets.list()).rejects.toMatchObject({
+      name: "PawPlacerResponseValidationError",
+      message: "pets list response.data must be a list.",
+      payload: { pets: [] },
+    });
+  });
 
-    expect(error).toBeInstanceOf(PawPlacerResponseValidationError);
-    expect(error.payload).toEqual({ pets: "nope" });
+  it("rejects a person type the SDK doesn't know", async () => {
+    stub.handler = () => ({
+      body: { type: "donor", content: "", updated_at: null },
+    });
+
+    await expect(stub.client().contracts.get("adopter")).rejects.toThrow(
+      "contract response.type must be one of: adopter, foster, surrender, volunteer.",
+    );
   });
 });
 
-describe("retries", () => {
-  it("retries GETs on 5xx", async () => {
-    stub.sequence({ status: 503, body: { error: "busy" } }, { body: makePet() });
-
-    const pet = await stub.client().pets.get(PET_ID);
-
-    expect(pet.id).toBe(PET_ID);
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it("retries writes that carry an idempotency key, reusing the key", async () => {
-    stub.sequence(
-      { status: 503, body: { error: "busy" } },
-      { status: 201, body: makePet() },
-    );
-
-    await stub.client().pets.create(MINIMAL_PET_INPUT);
-
-    expect(stub.requests).toHaveLength(2);
-    const [first, second] = stub.requests;
-    expect(first.headers["idempotency-key"]).toBeTruthy();
-    expect(second.headers["idempotency-key"]).toBe(
-      first.headers["idempotency-key"],
-    );
-  });
-
-  it("does not retry writes without an idempotency key", async () => {
-    stub.handler = () => ({ status: 503, body: { error: "busy" } });
-
-    await expect(
-      stub.client().pets.create(MINIMAL_PET_INPUT, { idempotencyKey: false }),
-    ).rejects.toBeInstanceOf(PawPlacerApiError);
-
-    expect(stub.requests).toHaveLength(1);
-    expect(stub.requests[0].headers["idempotency-key"]).toBeUndefined();
-  });
-
-  it("does not retry 4xx errors", async () => {
-    stub.handler = () => ({ status: 400, body: { error: "bad" } });
-
-    await expect(stub.client().pets.list()).rejects.toThrow("bad");
-
-    expect(stub.requests).toHaveLength(1);
-  });
-});
-
-describe("lastResponseMeta", () => {
+describe("responseMeta", () => {
   it("parses request ID, API version, rate limit, and idempotency replay", async () => {
     stub.handler = () => ({
-      status: 201,
       body: makePet(),
       headers: {
         "x-request-id": "req_9",
-        "x-api-version": "1.6.0",
+        "x-api-version": "3.0.0",
         "x-generated-at": "2026-01-01T00:00:00Z",
         "x-ratelimit-limit": "250",
         "x-ratelimit-remaining": "249",
@@ -256,247 +587,232 @@ describe("lastResponseMeta", () => {
         "idempotency-replay": "true",
       },
     });
-    const client = stub.client();
 
-    await client.pets.create(MINIMAL_PET_INPUT, { idempotencyKey: "job:1" });
+    const pet = await stub
+      .client()
+      .pets.create(MINIMAL_PET_INPUT, { idempotencyKey: "job:1" });
 
-    expect(client.lastResponseMeta).toEqual({
+    expect(responseMeta(pet)).toEqual({
       requestId: "req_9",
-      apiVersion: "1.6.0",
+      apiVersion: "3.0.0",
       generatedAt: "2026-01-01T00:00:00Z",
       rateLimit: { limit: 250, remaining: 249, reset: 1767225600 },
       idempotencyReplay: true,
     });
   });
 
-  it("is recorded for error responses too, including retryAfter", async () => {
-    stub.handler = () => ({
-      status: 429,
-      body: { error: "Rate limited", code: "rate_limited" },
-      headers: {
-        "x-ratelimit-limit": "2000",
-        "x-ratelimit-remaining": "0",
-        "x-ratelimit-reset": "1767225600",
-        "retry-after": "3600",
-      },
-    });
-    const client = stub.client({ retryLimit: 0 });
+  it("belongs to each result, even for concurrent requests", async () => {
+    stub.handler = async (req) => {
+      const id = req.path.split("/").pop() ?? "";
+      if (id === PET_ID)
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      return {
+        body: makePet({ id }),
+        headers: { "x-request-id": `req-${id}` },
+      };
+    };
+    const client = stub.client();
 
-    await expect(client.pets.list()).rejects.toThrow("Rate limited");
+    const [slow, fast] = await Promise.all([
+      client.pets.get(PET_ID),
+      client.pets.get("other"),
+    ]);
 
-    expect(client.lastResponseMeta.rateLimit).toEqual({
-      limit: 2000,
-      remaining: 0,
-      reset: 1767225600,
-      retryAfter: 3600,
-    });
+    expect(responseMeta(slow)?.requestId).toBe(`req-${PET_ID}`);
+    expect(responseMeta(fast)?.requestId).toBe("req-other");
   });
 
-  it("reads an HTTP-date Retry-After the same way as the error's retryAfterMs", async () => {
+  it("reads an HTTP-date Retry-After into the error's retryAfterMs", async () => {
     const retryAt = new Date(Date.now() + 120_000).toUTCString();
     stub.handler = () => ({
       status: 429,
       body: { error: "Rate limited", code: "rate_limited" },
-      headers: {
-        "x-ratelimit-limit": "2000",
-        "x-ratelimit-remaining": "0",
-        "x-ratelimit-reset": "1767225600",
-        "retry-after": retryAt,
-      },
+      headers: { "retry-after": retryAt },
     });
-    const client = stub.client({ retryLimit: 0 });
 
-    const error = await client.pets.list().catch((caught: unknown) => caught);
-
-    const retryAfter = client.lastResponseMeta.rateLimit?.retryAfter;
-    expect(retryAfter).toBeGreaterThan(100);
-    expect(retryAfter).toBeLessThanOrEqual(120);
-    expect(Math.ceil((error as PawPlacerApiError).retryAfterMs! / 1000)).toBe(retryAfter);
+    await expect(
+      stub.client({ maxRetries: 0 }).pets.list(),
+    ).rejects.toMatchObject({
+      retryAfterMs: expect.toSatisfy(
+        (ms: number) => ms > 100_000 && ms <= 120_000,
+      ),
+    });
   });
 
   it("flags responses from a workspace with sample data active", async () => {
     stub.handler = () => ({
-      body: page("pets", [makePet({ is_sample: true })]),
+      body: page([makePet({ is_sample: true })]),
       headers: { "x-pawplacer-sample-data": "true" },
     });
-    const client = stub.client();
 
-    const result = await client.pets.list();
+    const result = await stub.client().pets.list();
 
-    expect(client.lastResponseMeta.sampleData).toBe(true);
+    expect(responseMeta(result)?.sampleData).toBe(true);
     expect(result.data[0].is_sample).toBe(true);
   });
 
   it("omits rateLimit when the API reports remaining as -1 (unknown)", async () => {
     stub.handler = () => ({
-      body: page("pets", []),
+      body: page([]),
       headers: {
         "x-ratelimit-limit": "2000",
         "x-ratelimit-remaining": "-1",
         "x-ratelimit-reset": "1767225600",
       },
     });
-    const client = stub.client();
 
-    await client.pets.list();
+    expect(responseMeta(await stub.client().pets.list())).toEqual({
+      apiVersion: "3.0.0",
+    });
+  });
 
-    expect(client.lastResponseMeta.rateLimit).toBeUndefined();
+  it("gives each item from listAll its page's meta", async () => {
+    stub.handler = (req) => {
+      const cursor = req.query.get("cursor");
+      return {
+        body: page([makePet({ id: `pet-${cursor ?? "first"}` })], {
+          hasMore: !cursor,
+          nextCursor: cursor ? null : "c2",
+        }),
+        headers: {
+          "x-request-id": `req-${cursor ?? "first"}`,
+          "x-pawplacer-sample-data": "true",
+        },
+      };
+    };
+
+    const metas: (string | undefined)[] = [];
+    for await (const pet of stub.client().pets.listAll({ limit: 1 })) {
+      metas.push(responseMeta(pet)?.requestId);
+      expect(responseMeta(pet)?.sampleData).toBe(true);
+    }
+
+    expect(metas).toEqual(["req-first", "req-c2"]);
+  });
+
+  it("is undefined for values the SDK didn't return", () => {
+    expect(responseMeta({})).toBeUndefined();
+    expect(responseMeta(null)).toBeUndefined();
   });
 });
 
-describe("caching", () => {
-  const listResponse = (cacheControl?: string, etag?: string) => ({
-    body: page("pets", [makePet()]),
-    headers: {
-      ...(cacheControl ? { "cache-control": cacheControl } : {}),
-      ...(etag ? { etag } : {}),
-    },
-  });
+describe("cancellation", () => {
+  it("rejects with an aborted PawPlacerError and sends nothing when already aborted", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop");
+    controller.abort(reason);
 
-  it("serves repeat GETs from cache within max-age", async () => {
-    stub.handler = () =>
-      listResponse("private, max-age=60, stale-while-revalidate=300");
     const client = stub.client();
 
-    await client.pets.list({ status: "available" });
-    await client.pets.list({ status: "available" });
-
-    expect(stub.requests).toHaveLength(1);
-    expect(client.cacheStats()).toMatchObject({ hits: 1, misses: 1, size: 1 });
+    await expect(
+      client.pets.list(undefined, { signal: controller.signal }),
+    ).rejects.toMatchObject({
+      name: "PawPlacerError",
+      code: "aborted",
+      retryable: false,
+      cause: reason,
+    });
+    await expect(
+      client.pets.create(MINIMAL_PET_INPUT, {
+        signal: controller.signal,
+        idempotencyKey: "intake-9",
+      }),
+    ).rejects.toMatchObject({
+      name: "PawPlacerError",
+      code: "aborted",
+      idempotencyKey: "intake-9",
+    });
+    expect(stub.requests).toHaveLength(0);
   });
 
-  it("returns copies, so changing a result never changes the cache", async () => {
-    stub.handler = () => listResponse("max-age=60");
-    const client = stub.client();
+  it("cancels an in-flight write and keeps its idempotency key on the error", async () => {
+    stub.handler = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return { body: makePet() };
+    };
+    const controller = new AbortController();
 
-    const [first, concurrent] = await Promise.all([client.pets.list(), client.pets.list()]);
-    first.data[0].name = "Changed";
-    first.data[0].breed.push("Changed");
-    const again = await client.pets.list();
+    const pending = stub
+      .client()
+      .pets.create(MINIMAL_PET_INPUT, { signal: controller.signal });
+    await vi.waitFor(() => expect(stub.requests).toHaveLength(1));
+    controller.abort(new Error("cancelled"));
 
-    expect(concurrent.data[0].name).toBe(makePet().name);
-    expect(again.data[0]).toEqual(makePet());
-    expect(stub.requests).toHaveLength(1);
+    await expect(pending).rejects.toMatchObject({
+      code: "aborted",
+      idempotencyKey: stub.requests[0].headers["idempotency-key"],
+    });
   });
 
-  it("de-duplicates concurrent identical GETs", async () => {
-    stub.handler = () => listResponse("max-age=60");
-    const client = stub.client();
+  it("cancels the wait between retries", async () => {
+    stub.handler = () => ({
+      status: 503,
+      body: { error: "busy" },
+      headers: { "retry-after": "1" },
+    });
+    const controller = new AbortController();
 
-    await Promise.all([client.pets.list(), client.pets.list()]);
+    const pending = stub
+      .client({ timeout: 10_000 })
+      .pets.list(undefined, { signal: controller.signal });
+    await vi.waitFor(() => expect(stub.requests).toHaveLength(1));
+    controller.abort();
 
-    expect(stub.requests).toHaveLength(1);
-  });
-
-  it("revalidates stale entries with If-None-Match and keeps the value on 304", async () => {
-    stub.handler = (req) =>
-      req.headers["if-none-match"] === '"v1"'
-        ? { status: 304, headers: { "cache-control": "max-age=60", etag: '"v1"' } }
-        : listResponse("max-age=0, stale-while-revalidate=300", '"v1"');
-    const client = stub.client();
-
-    await client.pets.list();
-    const stale = await client.pets.list(); // served stale, revalidates in background
-    await vi.waitFor(() => expect(stub.requests).toHaveLength(2));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const fresh = await client.pets.list(); // fresh for 60s after the 304
-
-    expect(stub.requests[1].headers["if-none-match"]).toBe('"v1"');
-    expect(stub.requests[1].headers["x-api-key"]).toBe("test-key");
-    expect(stale.data).toHaveLength(1);
-    expect(fresh.data).toHaveLength(1);
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it("does not cache no-store responses", async () => {
-    stub.handler = () => listResponse("no-store");
-    const client = stub.client({ cache: { ttlSeconds: 60 } });
-
-    await client.pets.list();
-    await client.pets.list();
-
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it("ttlSeconds overrides the API's max-age", async () => {
-    stub.handler = () => listResponse("max-age=0");
-    const client = stub.client({ cache: { ttlSeconds: 60 } });
-
-    await client.pets.list();
-    await client.pets.list();
-
+    await expect(pending).rejects.toMatchObject({ code: "aborted" });
     expect(stub.requests).toHaveLength(1);
   });
 
-  it.each([401, 403, 404])("evicts cached data after HTTP %s", async (status) => {
-    stub.handler = () => ({ body: makePet(), headers: { "cache-control": "max-age=60" } });
-    const client = stub.client();
-    await client.pets.get(PET_ID);
-    stub.handler = () => ({ status, body: { error: "Unavailable" } });
+  it("stops listAll between pages", async () => {
+    const controller = new AbortController();
+    stub.handler = (req) => ({
+      body: page([makePet({ id: `pet-${req.query.get("cursor") ?? "0"}` })], {
+        hasMore: true,
+        nextCursor: "next",
+      }),
+    });
 
-    await expect(client.pets.get(PET_ID, { forceRefresh: true })).rejects.toMatchObject({ status });
-    await expect(client.pets.get(PET_ID)).rejects.toMatchObject({ status });
-    expect(client.cacheStats()?.size).toBe(0);
+    const seen: string[] = [];
+    const run = async () => {
+      for await (const pet of stub
+        .client()
+        .pets.listAll({ limit: 1 }, { signal: controller.signal })) {
+        seen.push(pet.id);
+        controller.abort(new Error("stop"));
+      }
+    };
+
+    await expect(run()).rejects.toMatchObject({ code: "aborted" });
+    expect(seen).toEqual(["pet-0"]);
+    expect(stub.requests).toHaveLength(1);
+  });
+});
+
+describe("debug", () => {
+  it("logs each request's method and path, and each retry", async () => {
+    stub.sequence(
+      { status: 503, body: { error: "busy" }, headers: { "retry-after": "0" } },
+      { body: makePet() },
+    );
+    const log = vi.fn();
+
+    await stub.client({ debug: log }).pets.get(PET_ID);
+
+    expect(log).toHaveBeenCalledWith("GET", `/api/pets/${PET_ID}`);
+    expect(log).toHaveBeenCalledWith("Retry 1 of 2 in 0ms after http_503");
   });
 
-  it("always checks access when requesting internal answers", async () => {
-    stub.handler = () => ({ body: makePet(), headers: { "cache-control": "max-age=60" } });
-    const client = stub.client({ cache: { ttlSeconds: 60 } });
-    await client.pets.get(PET_ID, { includeInternal: true });
-    stub.handler = () => ({ status: 403, body: { error: "Forbidden" } });
+  it("leaves search text out of the logs", async () => {
+    stub.handler = () => ({ body: page([]) });
+    const log = vi.fn();
 
-    await expect(client.pets.get(PET_ID, { includeInternal: true })).rejects.toMatchObject({ status: 403 });
-    expect(client.cacheStats()?.size).toBe(0);
-  });
+    await stub
+      .client({ debug: log })
+      .people.list({ search: "Jane Smith", type: "adopter" });
 
-  it("forceRefresh bypasses the cache", async () => {
-    stub.handler = () => ({ body: makePet(), headers: { "cache-control": "max-age=60" } });
-    const client = stub.client();
-
-    await client.pets.get(PET_ID);
-    await client.pets.get(PET_ID, { forceRefresh: true });
-
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it("can be disabled", async () => {
-    stub.handler = () => listResponse("max-age=60", '"v1"');
-    const client = stub.client({ cache: { enabled: false } });
-
-    await client.pets.list();
-    await client.pets.list();
-
-    expect(stub.requests).toHaveLength(2);
-    expect(stub.requests[1].headers["if-none-match"]).toBeUndefined();
-    expect(client.cacheStats()).toBeNull();
-  });
-
-  it("invalidateCache and clearCache drop entries", async () => {
-    stub.handler = () => listResponse("max-age=60");
-    const client = stub.client();
-
-    await client.pets.list();
-    client.invalidateCache("pets:list:");
-    await client.pets.list();
-    client.clearCache();
-    await client.pets.list();
-    client.invalidateCache(/^pets:/);
-    await client.pets.list();
-
-    expect(stub.requests).toHaveLength(4);
-  });
-
-  it("drops cached lists after a successful write", async () => {
-    stub.handler = (req) =>
-      req.method === "POST"
-        ? { status: 201, body: makePet() }
-        : listResponse("max-age=60");
-    const client = stub.client();
-
-    await client.pets.list();
-    await client.pets.create(MINIMAL_PET_INPUT);
-    await client.pets.list();
-
-    expect(stub.requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"]);
+    expect(log).toHaveBeenCalledWith(
+      "GET",
+      "/api/people?search=[redacted]&type=adopter",
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain("Jane");
   });
 });

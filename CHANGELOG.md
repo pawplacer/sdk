@@ -1,104 +1,120 @@
 # PawPlacer SDK changelog
 
-## [2.3.1] - 2026-12-07
+## [3.0.0] - 2026-12-07
 
-- `size` is optional. A pet create needs `name`, `species`, `age_category`, `sex`, and `status`, plus whatever the workspace's pet form marks required. The API names any that are missing.
-- A pet update that sends a blank `name`, `species`, `age_category`, `sex`, or `status` throws `Pet required fields can't be cleared` instead of silently leaving the field out.
-- A pet form's `record.updated_at` is typed `string`, so it can go straight into `expectedUpdatedAt`. `FormField.options` is typed `string[] | null` and checked.
-- `people.list` accepts any status read from a person.
-- Pets take `alternative_names`, `hold_until`, and `tags` on create and update, and responses include `alternative_names`. People take `tags` on create. Tags are labels from the workspace's tag list, which a form's Tags field returns as its `options`.
-
-### Fixed
-
-- Results served from the cache are copies. Changing a returned pet no longer changes what the next read returns.
-- A surrender that links an existing pet clears the cached pets, so the next `pets.get` sees the new `updated_at` and a guarded update doesn't fail as stale.
-- `people.list` no longer returns the raw `people` array next to `data`.
-- `lastResponseMeta.rateLimit.retryAfter` reads an HTTP-date `Retry-After`, like `PawPlacerApiError.retryAfterMs`.
-
-## [2.3.0] - 2026-12-07
-
-- `pets.get` takes a pet's `custom_id` as well as its UUID, like `pets.update`. A pet update now clears every cached pet, so a pet read by its `custom_id` is fetched again.
-- `pets.getForm(idOrCustomId)` loads the form assigned to an existing pet. It replaces `pets.getForm({ petIdentifier })`.
-- A pet form's `workspace`, `statuses`, and `supported_species` are always present.
-- The fixed value lists are exported: `PET_SPECIES`, `PET_AGE_CATEGORIES`, `PET_SEXES`, `PET_SIZES`, `PET_HEALTH_STATUSES`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_STATUSES`, `PERSON_CREATE_STATUSES`, and `SURRENDER_URGENCIES`. Their types are derived from them.
-- `preparePetCreate(input)` returns the exact body `pets.create` sends, without a request.
-- Every request sends `X-Api-Version`, exported as `API_VERSION`.
-- The SDK no longer counts an application's pets itself. The API enforces the form's `max_pets`, up to five.
-- A pet missing required fields names all of them in one error, such as `Pet is missing required fields: species, sex`.
-
-### Fixed
-
-- A refresh that fails with a network error, timeout, 408, 429, or 5xx keeps the cached response until its stale window ends, including when a `forceRefresh` read fails. In 2.2.0 it dropped the response, so the next read failed too. Other API errors, such as 401, 403, and 404, still drop it.
-- Setting `timeout` no longer shrinks the whole request budget to one attempt. `totalTimeout` defaults to 30 seconds, or `timeout` when that is longer.
-
-### Removed
-
-| Removed | Use instead |
-| ------- | ----------- |
-| `pets.getFields()`, `pets.getCustomFields()` | `(await pets.getForm()).fields` |
-| `people.getFields(type)`, `people.getCustomFields(type)` | `(await people.getForm(type)).fields` |
-| `pets.getForm({ petIdentifier })` | `pets.getForm(idOrCustomId)` |
-| `CustomField` | `FormField` |
-| `PetCustomFieldsResponse`, `PersonCustomFieldsResponse` | `PetForm`, `PersonForm` |
-| `CONTRACT_TYPES`, `ContractType` | `PERSON_TYPES`, `PersonType` |
-| `WriteOptions.retry` | `{ idempotencyKey: false }` for one write, or `retryLimit: 0` on the client |
-| `getForm(..., { forceRefresh: true })` | `invalidateCache("pets:form")` or `invalidateCache("people:form:<type>")` before the call |
-
-The form cache keys are now `pets:form` and `people:form:<type>`.
-
-## [2.2.0] - 2026-12-07
-
-- Use `pets.getFields()` and `people.getFields(type)` to list form fields. Use `getForm()` for workspace settings such as pet statuses and application rules.
-- Call `pets.getForm({ petIdentifier })` to load an existing pet’s assigned form and the timestamp for a safe update.
-- New pets start private. Set `show_public: true` to make them public. Pet creation uses API 2.1.0 for active status validation.
-- Read internal pet answers with `pets.get(id, { includeInternal: true })` and a key with **Read internal pet fields**.
-- Create a surrender and its intake pets in one request on API 2.1.0.
-- Pet responses from API 2.1.0 return display-ready weights such as `45lbs`, including for imported pets.
-
-### Deprecated
-
-- `pets.getCustomFields()` and `people.getCustomFields(type)`. Use `getFields()`.
-- `CustomField`. Use `FormField`.
-
-## [2.1.0] - 2026-11-30
-
-- Added `pets.update(id, input, { expectedUpdatedAt })` to protect newer edits. Pass the pet's last-read `updated_at`. If the record changed, the SDK throws `PawPlacerStaleUpdateError` with `currentUpdatedAt` and clears cached pet reads.
-- Exported `PetUpdateOptions` and `PawPlacerStaleUpdateError`.
-
-## [2.0.0] - 2026-11-25
+3.0.0 follows 1.x. Versions 2.0.0 through 2.3.1 were preview releases and are deprecated on npm. This entry lists every change from 1.x. It needs Node.js 22.12 or newer, has no dependencies, and runs only on a server.
 
 ### Upgrade from 1.x
 
-- Requires Node.js 22.12 or later.
-- Catch `PawPlacerApiError` for non-2xx responses. Errors without an API error body use `http_<status>` as their code.
-- Removed `cache.refreshFrequency` and `cache.refreshFrequencyMinutes`. Use `cache.ttlSeconds`.
-- Removed `invalidateCache()` with no argument. Use `clearCache()`.
-- Removed `client.getPetById(id)`, `pets.getById`, and `people.getById`. Use `pets.get` and `people.get`.
-- Removed `client.findPets(filter, limit)`. Use `pets.list({ ...filter, limit })`.
-- Removed `pets.findMany` and `people.findMany`. Use `(await list(params)).data` for one page or `listAll(params)` for every page.
-- Removed `pets.search(query)` and `pets.getByStatus(status)`. Use `pets.list({ search: query })` and `pets.list({ status })`.
-- Removed `breeds`, `colors`, and `is_published` from `PetCreateInput`. Use `breed`, `color`, and `show_public`.
-- Replaced `CreateOptions`, `CreatePetOptions`, and `CreatePersonOptions` with `WriteOptions`. Replaced `PetCustomField` and `PersonCustomField` with `CustomField`.
-- Removed the exports `RequestManager`, `CacheManager`, `KyRequestOptions`, `RequestOptions`, `RequestCacheOptions`, `CacheSettings`, `CachePolicy`, `CacheMetrics`, the `validate*` helpers, `normalizeApiError`, `throwApiError`, and `throwIfApiError`.
-- `PetsApi`, `PeopleApi`, `AdoptionFeesApi`, and `ContractsApi` are type-only exports. The corresponding client properties are read-only.
-- `Pet.status` is a string containing the workspace status label. Unset pet enum fields can be `""`. Surrender `urgency` accepts `low`, `normal`, `high`, or `urgent`.
+| 1.x                                                                                   | 3.0                                                                                       |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `client.getPetById(id)`, `pets.getById(id)`                                           | `pets.get(idOrCustomId)`                                                                  |
+| `client.findPets(filter, limit)`, `pets.findMany(params, limit)`                      | `(await pets.list({ ...params, limit })).data`, or `pets.listAll(params)` for every page  |
+| `pets.search(query)`, `pets.getByStatus(status)`                                      | `pets.list({ search })`, `pets.list({ status })`                                          |
+| `updated_since` in list params                                                        | `updatedSince`                                                                            |
+| `people.get(id, type)`, `people.getById(id, type)`                                    | `people.get(id)`                                                                          |
+| `people.findMany(params, limit)`                                                      | `people.list(params)`, with `type` optional, or `people.listAll(params)`                  |
+| `pets.getCustomFields()`, `people.getCustomFields(type)`                              | `(await pets.getForm()).fields`, `(await people.getForm(type)).fields`                    |
+| A pet's ID or `custom_id` to get the form that pet uses                               | `pets.getForm(pet.template_id)`                                                           |
+| `adoptionFees.get()`, which returned `{ fees }`                                       | `adoptionFees.list()`, which returns the rules as an array                                |
+| `attribute_type: "gender"` on a fee rule                                              | `attribute_type: "sex"`                                                                   |
+| `sick`, `healthy` on a health fee rule                                                | One rule per pet health: `poor` for `sick`, `good` and `great` for `healthy`              |
+| `custom_field_data.<key>` on pets and people                                          | `<key>`: workspace fields are plain keys                                                  |
+| `show_public`, `is_published`                                                         | `visible_to_adopters`                                                                     |
+| `image_urls`                                                                          | `photos`                                                                                  |
+| `image_url`                                                                           | Removed: `photos[0]` is the main photo                                                    |
+| `breeds`, `colors`                                                                    | `breed`, `color`                                                                          |
+| `age_birthday`                                                                        | `birthday`                                                                                |
+| `global_adoption_fee`                                                                 | Removed: `adoption_fee` reads as the fee from your rules when the pet has none            |
+| `adopted_on`                                                                          | Removed: `outcome_date` is the adoption date                                              |
+| `primary_veterinarian` (a name)                                                       | Removed: `primary_veterinarian_id`, whose option in the form gives the name               |
+| `custom_status_id`                                                                    | `status`: the status key                                                                  |
+| `microchip_id` on every read                                                          | Internal-only: read it with `pets.get(id, { includeInternal: true })`                     |
+| Values such as `xSmall`, `youngest`, `firstTimeOwners`, and `medicalTreatment`        | Snake_case keys such as `x_small`, `baby`, `first_time_owners`, and `medical_treatment`   |
+| `""` for an unset text or choice                                                      | `null`                                                                                    |
+| `age_years`, `age_months` as strings                                                  | Whole numbers                                                                             |
+| `field_key`, `field_type`, `sync_to_column`, `hidden`, `internal_only` on form fields | `key`, `type`, `internal`; hidden fields are left out                                     |
+| `PersonListResponse.type`                                                             | Removed: each person has its own `type`                                                   |
+| `client.lastResponseMeta`                                                             | `responseMeta(result)`, which belongs to that result even when calls run at the same time |
+| `rateLimit.retryAfter` (seconds)                                                      | `rateLimit.retryAfterMs` (milliseconds)                                                   |
+| `error.apiError`                                                                      | `error.details`, `error.hint`, and `error.docs` on `PawPlacerApiError`                    |
+| `retryLimit`                                                                          | `maxRetries`                                                                              |
+| `retryBackoffLimit`                                                                   | Removed: `timeout` covers the whole call, retries included, and the SDK picks the backoff |
+| `retry`, `idempotencyKey: false` on writes                                            | Removed: every write sends an idempotency key and retries safely                          |
+| `cache`, `forceRefresh`, `invalidateCache()`, `cacheStats()`                          | Removed: every call reads from the API                                                    |
+| `allowBrowser`                                                                        | Removed: the SDK refuses to run in a browser                                              |
+| `CreateOptions`, `CreatePetOptions`, `CreatePersonOptions`                            | `WriteOptions`                                                                            |
+| `PetCreateInput`, `Partial<PetCreateInput>` for updates, `PersonCreateInput`          | `PetInput`, `PetChanges`, `PersonInput`                                                   |
+| `PersonApplicationCreateInput`, `SurrenderPetCreateInput`                             | `ApplicationInput`, `SurrenderPetInput`                                                   |
+| `PetListResponse`, `PersonListResponse`                                               | `PaginatedResponse<Pet>`, `PaginatedResponse<Person>`                                     |
+| `CustomField`, `PetCustomField`, `PersonCustomField`                                  | `FormField`, with `FormOption` for its options                                            |
+| `PetCustomFieldsResponse`, `PersonCustomFieldsResponse`                               | `PetForm`, `PersonForm`                                                                   |
+| `PetHealthStatus`                                                                     | `PetHealth`                                                                               |
+| `PersonCreateStatus`                                                                  | `AdopterCreateStatus` for adopters, `PersonStatus` for other types                        |
+| `ContractType`                                                                        | `PersonType`                                                                              |
+| `AdoptionFeeEntry`, `ContractResponse`                                                | `AdoptionFeeRule`, `Contract`                                                             |
+| Catching ky's `HTTPError`, `NetworkError`, or `TimeoutError`                          | Catch `PawPlacerError`                                                                    |
+| A plain `Error` for invalid input                                                     | `PawPlacerInputError`                                                                     |
+| An `AbortError` for a cancelled call                                                  | A `PawPlacerError` with `code` `aborted`                                                  |
 
-### Added
+The exports `RequestManager`, `CacheManager`, `KyRequestOptions`, `RequestOptions`, `RequestCacheOptions`, `CacheSettings`, `CachePolicy`, `CacheSnapshot`, `CacheMetrics`, `AdoptionFeesResponse`, `ApiError`, the `validate*` helpers, `normalizeApiError`, `throwApiError`, and `throwIfApiError` are gone. `PetsApi`, `PeopleApi`, `AdoptionFeesApi`, and `ContractsApi` are exported as types only, and the client's `pets`, `people`, `adoptionFees`, and `contracts` properties are read-only.
 
-- Use `pets.listAll(params)` and `people.listAll(params)` to iterate over every page.
-- Clear supported pet fields with `""` for text and `[]` for lists. `pets.create` can omit `health`.
-- Added the full species list, `houseTrained` compatibility, and the `hold_until` pet field.
-- Read and submit volunteer `skills`, `interests`, `preferred_roles`, and `languages`.
-- Pass `template_id` and `external_user_id` when submitting an application. A changed form returns `409 form_changed`.
-- Exported `PetUpdateInput`, `WriteOptions`, `PERSON_TYPES`, `CONTRACT_TYPES`, and `SDK_VERSION`.
-- Added `lastResponseMeta.sampleData` and `Pet.is_sample`. Requests identify the SDK version in `User-Agent`.
+### Records
 
-### Changed
+- Every field is one key in one shape, the same in a read and a write, and workspace fields are plain keys beside the built-in ones. `Pet` and `Person` type the built-in keys and accept any other key.
+- `pets.update` applies only the keys whose value differs from the pet's, so you can send back a pet you read with one field changed. An unchanged record changes nothing, and read-only keys are ignored.
+- Choice values are stable snake_case keys, the same in and out, and the form gives each one's label. `label(form, key, value)` turns a value into the text to show, lists and yes/no included.
+- Unset text, dates, and choices are `null`, and unset lists are `[]`. `spayed` is `true`, `false`, or `null`.
+- A pet saved before `name`, `species`, `sex`, `age_category`, and `status` were required reads `null` for them, and the types say so. Sending that `null` back unchanged is fine.
+- Fields a form hides are left out of the record, and internal-only fields come back only with `includeInternal`, so the types mark form fields optional.
+- `Person` is a union on `type`: check it to reach `capacity` (fosters) or `skills`, `interests`, `preferred_roles`, and `languages` (volunteers). `people.create` returns a `PersonCreateResult`, which adds the `application` or surrender `pet_ids` the request created.
+- `custom_id` is always returned. `birthday_estimated` says whether `birthday` was worked out from an age, and `age_years`/`age_months` set an estimated birthday unless the write includes `birthday`.
+- The SDK checks each response's known keys, including the fixed value lists for species, sex, age category, size, health, person status, and form field type.
 
-- Cached reads follow `Cache-Control`, including after a `304`. The default API policy is 60 seconds fresh and five minutes of stale-while-revalidate. Failed background refreshes retain the last successful response.
-- `pets.update` skips retries with `{ retry: false }` or `{ idempotencyKey: false }`.
-- Disabling the cache also disables storage of ETag response bodies. Eviction uses least-recently-used order.
-- `lastResponseMeta.rateLimit` is omitted when rate-limit usage is unknown.
+### Pets
+
+- `pets.list(params?, options?)` filters by `status` and `species` (one value or several), `search`, `updatedSince` (a `Date` or ISO string), and `publicOnly`. Each page has `nextCursor`; pass it as `cursor` for the next page, or use `offset` for page numbers. `pets.listAll` goes through every page by cursor, so pets added or changed while it runs can't make it skip or repeat one.
+- `publicOnly` on `pets.list` and `pets.get` keeps to the pets your adoption pages list: a public status, Visible to adopters on, and not sample data. The filter runs in the API, so `total` and paging count only those pets, `pets.get` answers 404 `pet_not_found` for any other pet, and the SDK throws if the API didn't apply it. It filters pets, not fields.
+- `pets.get` and `pets.update` take the pet's UUID or your `custom_id`. `pets.get(id, { includeInternal: true })` adds internal-only fields for a key with **Read internal pet fields**.
+- `pets.create` needs `name`, `species`, `sex`, `age_category`, and `status`, plus whatever the pet form marks required; the API names anything missing or unknown. New pets start hidden from adopters. A status with the Adopted role is refused.
+- `pets.update(id, changes, { expectedUpdatedAt })` saves only if the pet hasn't changed since you read it (to the millisecond; a `Date` works); otherwise it throws `PawPlacerStaleUpdateError` with `currentUpdatedAt`. `null` clears any optional field. An update that changes nothing counts as a pet read against your rate limit.
+- `pets.getForm()` returns the workspace name and the default pet form's fields in display order, each with `key`, `label`, `type`, `required`, `options`, `options_by_species`, `section`, `help_text`, `placeholder`, and `internal`. `pets.getForm(pet.template_id)` returns the form a pet uses. The status field lists every status and marks those a write can't set `settable: false`, and the vet field lists your vets.
+- `adoptionFees.list()` returns `AdoptionFeeRule`s: an `age` rule's `adjustment` is the base fee, and a `health`, `sex`, or `size` rule's is a 0-100 percent discount. Each rule's `attribute_value` is a pet value, so a `health` rule names `poor`, `good`, or `great`.
+
+### People
+
+- `people.list` lists every type unless you pass `type`, and takes several types or statuses. `people.get(id)` finds a person of any type.
+- `people.create` takes `tags`, `status_change_notes`, workspace fields, and the volunteer fields, and needs every field the type's form marks required (every default form requires `email`). `PersonInput` is a union on `type`, so the types allow an `application` only for adopters and fosters, `pets` only for surrenders, and only the statuses each type can start with.
+- An adopter or foster `application` creates the pending person and the application in one request. Send the form's `template_id`; a changed form answers 409 `form_changed`. Any string works as the idempotency key: the API derives the application from it.
+- A surrender's `pets` links existing pets by `pet_id`, creates new ones with `create`, or describes pets for staff to review, in the same transaction.
+- `people.getForm(type)` returns the type's fields and, for adopters and fosters, the application settings.
+
+### Writes
+
+- Every create and update sends an `Idempotency-Key` (a random UUID unless you pass `idempotencyKey`), so retries never save twice. Any string works as a key: one with characters outside printable ASCII is sent percent-encoded as UTF-8. A failed or cancelled write's error has the `idempotencyKey` to retry with. The API keeps keys for 24 hours.
+- The SDK checks what it can without the form before sending: argument and option names, list params, the required pet fields on create, and a person's `type`. The API checks every field against the form and refuses unknown keys instead of dropping them.
+
+### Errors
+
+Every error is a `PawPlacerError` with a stable `code` (typed as `PawPlacerErrorCode`), a `retryable` flag, and the `requestId` when the API answered:
+
+- `PawPlacerApiError` for a non-2xx response, with `status`, `details` (each refused `field` and its `error`), `hint`, `docs`, and `retryAfterMs`. Without an error code from the API, `code` is `http_<status>`.
+- `PawPlacerStaleUpdateError` when a guarded update finds the pet changed.
+- `PawPlacerConnectionError` (`network_error`, `timeout`) when the API can't be reached, doesn't answer in time, or drops the connection.
+- `PawPlacerResponseValidationError` (`invalid_response`) for a 2xx body that isn't JSON or isn't the expected shape, or a response that isn't from API version 3.
+- `PawPlacerInputError` (`invalid_input`, `api_key_required`, `invalid_api_key`, `invalid_api_url`, `browser_not_allowed`) before anything is sent, including for a header value HTTP can't carry, such as an `expectedUpdatedAt` with a line break. An option removed since 1.x says what replaced it.
+- A `PawPlacerError` with `code` `aborted` when the call's `signal` is aborted; `cause` is the signal's reason.
+
+### Requests
+
+- Requests use the runtime's `fetch`; pass your own as the `fetch` option to go through a proxy.
+- Every request sends `X-Api-Version: 3.0.0` (`API_VERSION`), and a response that isn't from API version 3 is refused instead of returning shapes the SDK doesn't expect.
+- `timeout` is the time a whole call may take: every attempt, the waits between them, and reading the response (default 30 seconds). `maxRetries` sets the retries after a timeout, a network error, or a 408, 429, 500, 502, 503, or 504 (default 2), and each attempt gets a share of the time left, so a hung attempt is retried. A `Retry-After` longer than the time left fails at once with the API's error and `retryAfterMs`.
+- `responseMeta(result)` returns the request ID, API version, generation time, rate limit, idempotency replay, sample-data state, and whether `publicOnly` was applied, for the response a result came from.
+- Every call takes a `signal` to cancel it and its own `timeout`.
+- The client reads `PAWPLACER_API_KEY` and `PAWPLACER_API_URL`, checks its options when created, needs https (http only for `localhost`, `127.0.0.1`, and `[::1]`), and refuses to run in a browser or a Web Worker. It runs on Node.js (test environments such as jsdom included), Bun, Deno, Vercel Edge, and Cloudflare Workers. `debug` takes `true` or a function that receives the logs, and leaves search text out.
+- The fixed value lists are exported: `PET_SPECIES`, `PET_SEXES`, `PET_AGE_CATEGORIES`, `PET_SIZES`, `PET_HEALTH`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_TYPES`, `PERSON_STATUSES`, `SURRENDER_URGENCIES`, and `FORM_FIELD_TYPES`.
+- The ESM build has its own type declarations, and `pawplacer-sdk/package.json` can be imported.
 
 ## [1.6.2] - 2026-11-25
 
