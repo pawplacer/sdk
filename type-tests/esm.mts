@@ -27,7 +27,7 @@ const pawplacer = new PawPlacerClient({ apiKey: "test-api-key" });
 const pets: PetsApi = pawplacer.pets;
 const options: WriteOptions = { idempotencyKey: "submission-42" };
 const updateOptions: PetUpdateOptions = { expectedUpdatedAt: new Date() };
-const version: "3.0.0" = API_VERSION;
+const version: "3.1.0" = API_VERSION;
 const species: readonly PetSpecies[] = PET_SPECIES;
 const size: (typeof PET_SIZES)[number] = "x_small";
 
@@ -49,6 +49,16 @@ const clearing: PetChanges = {
   description: null,
   tags: null,
   favorite_toy: null,
+};
+const placement: PetChanges = {
+  status: "adopted",
+  adopter: { name: "Kai", email: "kai@example.org", home_check: true },
+};
+const olderForm: PetChanges = {
+  foster: false,
+  adopter: "Kai",
+  reclaim_owner: null,
+  foster_start_date: ["Spring"],
 };
 const legacyEcho: PetChanges = { name: null, species: null, status: null };
 // @ts-expect-error
@@ -164,6 +174,8 @@ void [
   firstPhoto,
   manySpecies,
   clearing,
+  placement,
+  olderForm,
   legacyEcho,
   hidden,
   nullCreate,

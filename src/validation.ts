@@ -208,6 +208,10 @@ const OPTION_SPEC: Spec<FormOption> = {
   value: "string",
   label: "string",
   settable: "false?",
+  person_field: oneOf(["adopter", "foster", "reclaim_owner"], {
+    optional: true,
+  }),
+  person_required: "boolean?",
 };
 
 function checkOptions(options: unknown, context: string): void {

@@ -71,7 +71,7 @@ export function useStubServer() {
       } = await stub.handler(recorded);
       if (dropMidBody || stallMidBody) {
         res.writeHead(status, {
-          "x-api-version": "3.0.0",
+          "x-api-version": "3.1.0",
           "content-type": "application/json",
           "content-length": "1000",
           ...headers,
@@ -85,7 +85,7 @@ export function useStubServer() {
         return;
       }
       res.writeHead(status, {
-        "x-api-version": "3.0.0",
+        "x-api-version": "3.1.0",
         ...(body !== undefined || rawBody !== undefined
           ? { "content-type": "application/json" }
           : {}),

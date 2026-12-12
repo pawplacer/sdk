@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-
-import type { PetInput } from "../src/types";
-
 import { PawPlacerApiError } from "../src/errors";
+import { placementContactErrors } from "../src/placement";
 import { UUID_PATTERN } from "../src/input";
+import type { PetInput } from "../src/types";
 import {
   MINIMAL_PET_INPUT,
   makeField,
@@ -635,6 +634,60 @@ describe("pets.getForm", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
+  it("reports all contact errors before a form is submitted", () => {
+    expect(
+      placementContactErrors("adopter", {
+        name: "",
+        email: "bad",
+        status: "blocked",
+      }),
+    ).toMatchObject({
+      name: expect.any(String),
+      email: expect.any(String),
+      status: expect.any(String),
+    });
+    expect(
+      placementContactErrors("foster", {
+        name: "Alex",
+        capacity: -1,
+        status: "inactive",
+      }),
+    ).toMatchObject({
+      capacity: expect.any(String),
+      status: expect.any(String),
+    });
+    expect(
+      placementContactErrors("reclaim_owner", {
+        type: "volunteer",
+        id: PET_ID,
+      }),
+    ).toEqual({});
+    expect(
+      placementContactErrors("adopter", { id: PET_ID, name: "Alex" }),
+    ).toHaveProperty("id");
+  });
+
+  it("keeps placement metadata on workspace status options", async () => {
+    const options = [
+      {
+        value: "adopted",
+        label: "Forever home",
+        person_field: "adopter",
+        person_required: true,
+      },
+      { value: "fostered", label: "In foster care", person_field: "foster" },
+    ] as const;
+    const status = makeField({
+      key: "status",
+      type: "select",
+      options: [...options],
+    });
+    stub.handler = () => ({ body: makePetFormBody({ fields: [status] }) });
+    expect((await stub.client().pets.getForm()).fields[0].options).toEqual(
+      options,
+    );
+  });
+
   it("returns every status, marking the ones a write can't set", async () => {
     const status = makeField({
       key: "status",
@@ -697,5 +750,132 @@ describe("pets.getForm", () => {
     stub.handler = () => ({ body: makePetFormBody(overrides) });
 
     await expect(stub.client().pets.getForm()).rejects.toThrow(message);
+  });
+});
+
+describe("pet placements", () => {
+  it("sends inline adopter fields, dates and the update guard in one write", async () => {
+    stub.handler = () => ({ body: makePet({ status: "adopted" }) });
+    const adoption = {
+      status: "adopted",
+      outcome_date: "2026-11-01",
+      adopter: { name: "Kai", email: "kai+home@example.org", home_check: true },
+    };
+    await stub.client().pets.update("P-1", adoption, {
+      expectedUpdatedAt: "2026-11-01T12:00:00Z",
+    });
+    expect(stub.requests[0].body).toEqual(adoption);
+    expect(stub.requests[0].headers["x-expected-updated-at"]).toBe(
+      "2026-11-01T12:00:00Z",
+    );
+    expect(stub.requests[0].headers["idempotency-key"]).toBeTruthy();
+  });
+
+  it("supports existing contacts, optional foster details, reclaims and adopted echoes", async () => {
+    stub.handler = () => ({ body: makePet() });
+    const pets = stub.client().pets;
+    await pets.create({
+      ...MINIMAL_PET_INPUT,
+      status: "adopted",
+      adopter: { id: PET_ID_2 },
+    });
+    await pets.update(PET_ID, { status: "fostered" });
+    await pets.update(PET_ID, {
+      status: "fostered",
+      foster: { name: "Sky", capacity: 2 },
+      foster_start_date: "2026-11-01",
+    });
+    await pets.update(PET_ID, {
+      status: "returned_to_owner",
+      reclaim_owner: { type: "volunteer", id: PET_ID_2 },
+    });
+    await pets.update(PET_ID, { status: "adopted", description: "Updated" });
+    expect(stub.requests).toHaveLength(5);
+  });
+
+  it("includes the next step when an update would enter Adopted without a contact", async () => {
+    const hint = "Send adopter.name and adopter.email, or adopter.id.";
+    const details = [
+      { field: "adopter", error: "A name and valid email are required." },
+    ];
+    stub.handler = () => ({
+      status: 422,
+      body: {
+        code: "pet_adoption_flow_required",
+        error: "Adopted status must be set through the adoption flow.",
+        hint,
+        details,
+      },
+    });
+    await expect(
+      stub.client().pets.update(PET_ID, { status: "adopted" }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(hint),
+      hint,
+      details,
+      status: 422,
+      code: "pet_adoption_flow_required",
+    });
+  });
+
+  it("keeps existing workspace answers and rejects conflicting contact objects", async () => {
+    stub.handler = () => ({ body: makePet() });
+    const pets = stub.client().pets;
+    const answers = {
+      foster: false,
+      adopter: "Kai",
+      reclaim_owner: null,
+      foster_start_date: ["Spring"],
+    };
+    await pets.update(PET_ID, answers);
+    expect(stub.requests[0].body).toEqual(answers);
+    for (const [changes, message] of [
+      [{ foster: { name: "A" }, adopter: { id: PET_ID_2 } }, "only one"],
+      [{ reclaim_owner: { type: "donor", name: "Sam" } }, "reclaim_owner.id"],
+      [
+        { reclaim_owner: { type: "guest", id: PET_ID_2 } },
+        "reclaim_owner.type",
+      ],
+      [{ reclaim_owner: { name: "Sam", phone: 22 } }, "reclaim_owner"],
+      [{ foster: { name: "Sam", pets: [] } }, "foster.pets"],
+    ] as const) {
+      await expect(pets.update(PET_ID, changes as never)).rejects.toThrow(
+        message,
+      );
+    }
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it("catches incomplete or ambiguous people before sending a request", async () => {
+    const pets = stub.client().pets;
+    await expect(
+      pets.create({ ...MINIMAL_PET_INPUT, status: "adopted" }),
+    ).rejects.toThrow("adopter.email");
+    for (const email of [
+      "",
+      "a@b",
+      "a@@b.com",
+      "a..b@x.org",
+      "a@b..com",
+      "a@-x.org",
+      "<a>@example.org",
+    ]) {
+      await expect(
+        pets.update(PET_ID, {
+          status: "adopted",
+          adopter: { name: "Kai", email },
+        }),
+      ).rejects.toThrow("adopter.email");
+    }
+    await expect(
+      pets.update(PET_ID, {
+        status: "adopted",
+        adopter: { name: " ", email: "a@b.co" },
+      }),
+    ).rejects.toThrow("adopter.name");
+    await expect(
+      pets.update(PET_ID, { status: "fostered", foster: { id: "bad" } }),
+    ).rejects.toThrow("UUID");
+    expect(stub.requests).toHaveLength(0);
   });
 });

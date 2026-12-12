@@ -136,6 +136,9 @@ export function apiErrorFrom(
     docs: nonEmptyString(payload.docs),
     retryAfterMs: parseRetryAfterMs(headers),
   };
+  if (options.code === "pet_adoption_flow_required" && options.hint) {
+    return new PawPlacerApiError(`${message} ${options.hint}`, options);
+  }
   if (status === 412 && options.code === "stale_update") {
     return new PawPlacerStaleUpdateError(message, {
       ...options,

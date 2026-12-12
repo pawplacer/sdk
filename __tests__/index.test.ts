@@ -19,6 +19,7 @@ describe("package entrypoint", () => {
       "PET_SIZES",
       "PET_SPECIES",
       "PET_TEMPERAMENTS",
+      "PLACEMENT_FIELDS",
       "PawPlacerApiError",
       "PawPlacerClient",
       "PawPlacerConnectionError",
@@ -29,6 +30,7 @@ describe("package entrypoint", () => {
       "SDK_VERSION",
       "SURRENDER_URGENCIES",
       "label",
+      "placementContactErrors",
       "responseMeta",
     ]);
   });
