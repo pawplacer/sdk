@@ -12,10 +12,12 @@ import {
   UUID_PATTERN,
   WRITE_OPTIONS,
 } from "../input";
-import { buildSearchParams, type JsonRecord } from "../internal";
+import { buildSearchParams, isRecord, type JsonRecord } from "../internal";
 import { paginate } from "../paginate";
 import { responseMeta } from "../response-meta";
 import type { Transport } from "../transport";
+import { placementContactErrors } from "../placement";
+import { PLACEMENT_FIELDS } from "../types";
 import type {
   PaginatedResponse,
   Pet,
@@ -89,9 +91,34 @@ function expectedTimestamp(value: unknown): string | undefined {
   return value?.trim() || undefined;
 }
 
+function checkContacts(pet: JsonRecord, label: string) {
+  const contacts = PLACEMENT_FIELDS.filter((key) => isRecord(pet[key]));
+  if (contacts.length > 1) {
+    throw new PawPlacerInputError(
+      `${label} accepts only one placement contact. Choose one of ${contacts.join(", ")}.`,
+    );
+  }
+  const key = contacts[0];
+  if (!key) return;
+  const errors = placementContactErrors(key, pet[key]);
+  const first = Object.keys(errors)[0];
+  if (first) {
+    throw new PawPlacerInputError(`${label}.${key}.${first} ${errors[first]}`);
+  }
+}
+
 export function checkPetInput(input: unknown, label = "Pet"): JsonRecord {
   const pet = requireRecord(input, label);
   requireFields(pet, REQUIRED_PET_FIELDS, label);
+  if (
+    String(pet.status).trim().toLowerCase() === "adopted" &&
+    !isRecord(pet.adopter)
+  ) {
+    throw new PawPlacerInputError(
+      `${label}: send adopter.name and adopter.email or adopter.id for Adopted.`,
+    );
+  }
+  checkContacts(pet, label);
   return pet;
 }
 
@@ -108,6 +135,7 @@ function checkPetChanges(input: unknown): JsonRecord {
       "Pet changes must include at least one field.",
     );
   }
+  checkContacts(changes, "Pet");
   return changes;
 }
 

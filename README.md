@@ -8,7 +8,7 @@ The TypeScript client for the PawPlacer API: pets, people, applications, forms, 
 npm install pawplacer-sdk
 ```
 
-It needs Node.js 22.12 or newer.
+SDK 3.1 requires Node.js 22.12 or newer.
 
 ## Quick start
 
@@ -137,7 +137,73 @@ const max = await pawplacer.pets.create({
 console.log(`Created ${max.name} (${max.id})`);
 ```
 
-`name`, `species`, `sex`, `age_category`, and `status` are always required, plus every field your pet form marks `required`; the API names anything missing or unknown in the error's `details`. New pets start hidden from adopters unless you send `visible_to_adopters: true`. A status with the Adopted role is refused, because adoptions are recorded in PawPlacer. `custom_id` is unique in the workspace, so a second create with the same one fails with an error; with Pet ID automation on, `custom_id: null` assigns a new ID.
+`name`, `species`, `sex`, `age_category`, and `status` are always required, plus every field your pet form marks `required`; the API names anything missing or unknown in the error's `details`. Pets in a public status are listed automatically unless the workspace controls visibility per pet. In that case, set `visible_to_adopters: true` to list a new pet. `custom_id` is unique in the workspace, so a second create with the same one fails with an error; with Pet ID automation on, `custom_id: null` assigns a new ID.
+
+### Record a placement
+
+Send the contact with the pet. PawPlacer saves both together, so you won't end up with a new person if the pet update fails. These examples record three separate events.
+
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const client = new PawPlacerClient();
+await client.pets.update(
+  "DOG-42",
+  {
+    status: "adopted",
+    adopter: { name: "Kai Lee", email: "kai@example.org" },
+    outcome_date: "2026-11-01",
+  },
+  { idempotencyKey: "dog-42-adoption-2026-11-01" },
+);
+await client.pets.update(
+  "CAT-12",
+  {
+    status: "fostered",
+    foster: { id: "74210a65-ae78-4ab2-b48a-3a4ec68a812f" },
+    foster_start_date: "2026-11-01",
+  },
+  { idempotencyKey: "cat-12-foster-2026-11-01" },
+);
+
+await client.pets.update(
+  "DOG-73",
+  {
+    status: "returned_to_owner",
+    reclaim_owner: { name: "Sam Lee", phone: "415-555-0138" },
+    outcome_date: "2026-11-02",
+  },
+  { idempotencyKey: "dog-73-return-2026-11-02" },
+);
+```
+
+**Adoption.** A name and valid email are required. To find a saved adopter, call `client.people.list({ type: "adopter", search: "Kai" })`. Send `adopter: { id }` for a pending or active adopter who has both on file. Sending a name creates a new person even if the email matches. PawPlacer closes any active foster assignment, removes the public listing and records no payment. Use PawPlacer for checkout, date corrections and adoption returns.
+
+**Foster care.** You can set `status: "fostered"` now and add the foster later. A saved foster must be active or in training and have room. To create an active foster, send `foster: { name: "Sam Lee" }`. You can include other fields from `client.people.getForm("foster")`.
+
+**Return to owner.** The contact is optional. To link a saved person, pass `reclaim_owner: { type, id }`. The type can be `owner`, `volunteer`, `surrender`, `adopter`, `foster` or `donor`. To add a new volunteer, surrender, adopter or foster, send the type and their form fields.
+
+Dates default to today in your workspace. Pick a day during the pet's current stay, no later than today. An adoption or return can't come before the current foster assignment.
+
+Use the same fields with `pets.create` or a surrender's `pets[].create`. Give each event its own key. If you lose the response, retry the same request with that key. Leave the contact out of later edits. Older forms can still store ordinary answers under the same keys.
+
+See [record-adoption.ts](https://github.com/pawplacer/sdk/blob/master/examples/record-adoption.ts) for a staff tool that uses a saved adopter and the status key from your pet form.
+
+### Check a contact before saving
+
+`PLACEMENT_FIELDS` lists the three contact keys. The pet form's status options tell you which contact to ask for (`person_field`) and whether it's required (`person_required`). To show errors beside each input, check the contact locally.
+
+```ts
+import { placementContactErrors } from "pawplacer-sdk";
+
+const errors = placementContactErrors("adopter", {
+  name: "Kai Lee",
+  email: "kai@",
+});
+if (errors.email) console.log(errors.email);
+```
+
+An empty object means the local checks passed. PawPlacer checks saved contacts, workspace fields and foster capacity when you submit. The SDK throws `PawPlacerInputError` for local errors. For API errors, look in `PawPlacerApiError.details` for the field path, such as `pets[1].create.adopter.email`.
 
 ### Update
 
@@ -375,7 +441,7 @@ export function describeError(error: unknown): string {
 | 409    | `idempotency_conflict`, `form_changed`                                           | An idempotency key reused with a different payload, or a changed application form |
 | 412    | `stale_update`                                                                   | The pet changed after the `expectedUpdatedAt` you sent                            |
 | 413    | `payload_too_large`                                                              | The request body is too large                                                     |
-| 422    | `pet_adoption_flow_required`, `invalid_pets`                                     | A status with the Adopted role, or a pet that can't be applied for                |
+| 422    | `pet_adoption_flow_required`, `invalid_pets`                                     | Missing adopter, or a pet that can't be applied for                               |
 | 429    | `rate_limited`                                                                   | Rate limited: wait `retryAfterMs`                                                 |
 | 500    | `internal_error`                                                                 | Something failed in PawPlacer; the SDK retries it                                 |
 
@@ -401,13 +467,13 @@ export const pawplacer = new PawPlacerClient({
 | `fetch`      | The global `fetch`. Pass your own to send requests through a proxy                                                                             |
 | `debug`      | Off. `true` logs each request's method and path and each retry with `console.debug`; a function receives them instead. Search text is left out |
 
-An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.0.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
+An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.1.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
 
 ### Retries and idempotency
 
 A call is retried up to `maxRetries` times after a timeout, a network error, or a 408, 429, 500, 502, 503, or 504, all within its `timeout`. Each attempt gets a share of the time left, so one hung attempt can't use up the whole call. The SDK waits as long as `Retry-After` asks; when that wait would run past the `timeout`, it fails at once with the API's error and its `retryAfterMs`.
 
-Every create and update sends an `Idempotency-Key`, a new random UUID per call unless you pass `idempotencyKey`, and the SDK's retries of that call reuse it. Syncs need no key of their own: match on `custom_id`. Pass your own key only for one submission that may be sent again, such as a website application. Any string works: a key with characters outside printable ASCII, such as `"clé ✓"`, is sent percent-encoded as UTF-8 (`cl%C3%A9%20%E2%9C%93`), so the same key always sends the same header. The API keeps keys for 24 hours: a resent key returns the first result instead of saving twice, and the same key with a changed payload answers 409 `idempotency_conflict`. When a write fails with a `PawPlacerConnectionError`, a `PawPlacerResponseValidationError`, or `aborted`, the API may have saved it; retry with the error's `idempotencyKey`, which is set even when the SDK made the key.
+Every create and update sends an `Idempotency-Key`, a new random UUID per call unless you pass `idempotencyKey`, and the SDK's retries of that call reuse it. Match routine pet edits on `custom_id`. Give each placement or application its own key if a job might submit it again. Any string works: a key with characters outside printable ASCII, such as `"clé ✓"`, is sent percent-encoded as UTF-8 (`cl%C3%A9%20%E2%9C%93`), so the same key always sends the same header. The API keeps keys for 24 hours: a resent key returns the first result instead of saving twice, and the same key with a changed payload answers 409 `idempotency_conflict`. When a write fails with a `PawPlacerConnectionError`, a `PawPlacerResponseValidationError`, or `aborted`, the API may have saved it; retry with the error's `idempotencyKey`, which is set even when the SDK made the key.
 
 ### Response metadata and cancelling
 
@@ -467,7 +533,7 @@ A `PATCH` that changes nothing counts as a pet read (5,000 an hour), not a write
 
 `adoptionFees.list()` returns `AdoptionFeeRule`s. An `age` rule's `adjustment` is the base fee for that age category; a `health`, `sex`, or `size` rule's is a 0-100 percent discount off it. Each rule's `attribute_value` is a pet value, so a `health` rule names `poor`, `good`, or `great`.
 
-Types include `Pet`, `PetInput`, `PetChanges`, `PetListParams`, `Person`, `PersonCreateResult`, `PersonInput`, `PersonListParams`, `ApplicationInput`, `SurrenderPetInput`, `DescribedSurrenderPet`, `Form`, `PetForm`, `PersonForm`, `FormField`, `FormOption`, `AdoptionFeeRule`, `Contract`, `PaginatedResponse`, `ApiResponseMeta`, `ApiErrorDetail`, and `PawPlacerErrorCode`. The package works with `import` and `require`.
+Types include `Pet`, `PetInput`, `PetChanges`, `AdoptionContact`, `FosterContact`, `ReclaimContact`, `PetListParams`, `Person`, `PersonCreateResult`, `PersonInput`, `PersonListParams`, `ApplicationInput`, `SurrenderPetInput`, `DescribedSurrenderPet`, `Form`, `PetForm`, `PersonForm`, `FormField`, `FormOption`, `AdoptionFeeRule`, `Contract`, `PaginatedResponse`, `ApiResponseMeta`, `ApiErrorDetail`, and `PawPlacerErrorCode`. The package works with `import` and `require`.
 
 ## Upgrade from 1.x
 

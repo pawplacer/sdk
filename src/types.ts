@@ -198,7 +198,7 @@ export type PetCompatibility = (typeof PET_COMPATIBILITIES)[number];
 /**
  * A pet status key. These are the default statuses; workspaces add their own
  * (`custom_…`). The status field's `options` in `pets.getForm()` list every
- * status, and mark the ones a write can't set (the Adopted role) `settable: false`.
+ * status, and mark the ones a write can't set `settable: false`.
  */
 export type PetStatus =
   | "intake"
@@ -318,8 +318,12 @@ export interface PetInput {
   coat_length?: string | null;
   /** Photo and video URLs. The first is the main photo. */
   photos?: readonly string[] | null;
-  /** A status key. A status with the Adopted role is refused: record adoptions in PawPlacer. */
+  /** A status key. Entering Adopted requires an adopter. */
   status: PetStatus;
+  adopter?: AdoptionContact | WorkspaceAnswer;
+  foster?: FosterContact | WorkspaceAnswer;
+  foster_start_date?: WorkspaceAnswer;
+  reclaim_owner?: ReclaimContact | WorkspaceAnswer;
   /** Saved only with a status change in the same update. Refused on create. */
   status_change_notes?: string | null;
   /** Left out on create, it stays `null` (unknown). */
@@ -512,6 +516,52 @@ export type SurrenderPetInput =
   | (SurrenderPetDetails &
       DescribedSurrenderPet & { pet_id?: never; create?: never });
 
+type WorkspaceAnswer = string | number | boolean | readonly string[] | null;
+
+type ExistingContact = {
+  id: string;
+  name?: never;
+  email?: never;
+  phone?: never;
+};
+
+type ContactFields = {
+  id?: never;
+  application?: never;
+  pets?: never;
+  surrender_pet_items?: never;
+  pet_ids?: never;
+};
+
+export type AdoptionContact =
+  | (ExistingContact & { type?: "adopter" })
+  | (PersonInputFields &
+      ContactFields & {
+        type?: "adopter";
+        email: string;
+        status?: "active" | "pending";
+      });
+
+export type FosterContact =
+  | (ExistingContact & { type?: "foster" })
+  | (PersonInputFields &
+      ContactFields & {
+        type?: "foster";
+        capacity?: number | null;
+        status?: "active" | "training";
+      });
+
+export type ReclaimContact =
+  | (ExistingContact & { type?: PersonType | "owner" | "donor" })
+  | {
+      type?: "owner";
+      name: string;
+      email?: string | null;
+      phone?: string | null;
+      id?: never;
+    }
+  | (PersonInput & ContactFields);
+
 interface PersonInputFields {
   name: string;
   /** Every default person form requires it. */
@@ -580,12 +630,17 @@ export interface PersonListParams {
   cursor?: string;
 }
 
+export const PLACEMENT_FIELDS = ["adopter", "foster", "reclaim_owner"] as const;
+export type PlacementField = (typeof PLACEMENT_FIELDS)[number];
+
 export interface FormOption {
   /** The value a record holds and a write sends. */
   value: string;
   label: string;
-  /** `false` for a status a write can't set (the Adopted role). Absent otherwise. */
+  /** `false` for a status a write can't set. Absent otherwise. */
   settable?: false;
+  person_field?: PlacementField;
+  person_required?: boolean;
 }
 
 export const FORM_FIELD_TYPES = [
@@ -684,7 +739,7 @@ export interface RateLimitInfo {
 export interface ApiResponseMeta {
   /** Include in support requests. */
   requestId?: string;
-  /** The API version that answered, such as `3.0.0`. */
+  /** The API version that answered, such as `3.1.0`. */
   apiVersion?: string;
   /** When the API built the response, as an ISO-8601 timestamp. */
   generatedAt?: string;

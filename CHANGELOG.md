@@ -1,5 +1,15 @@
 # PawPlacer SDK changelog
 
+## [3.1.0] - 2026-12-12
+
+Record an adoption, assign a foster or return a pet to its owner with `pets.create` or `pets.update`. The same fields work when you create a pet on a surrender.
+
+- Pass `adopter.id` to use a saved adopter, or send `adopter.name` and `adopter.email` to create one.
+- Check `person_field` and `person_required` on each status option to decide what to ask. Use `placementContactErrors` to show mistakes before you submit the form.
+- Older forms can still use `adopter`, `foster` and `reclaim_owner` for text and other answers.
+
+See the [placement examples](README.md#record-a-placement).
+
 ## [3.0.0] - 2026-12-07
 
 3.0.0 follows 1.x. Versions 2.0.0 through 2.3.1 were preview releases and are deprecated on npm. This entry lists every change from 1.x. It needs Node.js 22.12 or newer, has no dependencies, and runs only on a server.
