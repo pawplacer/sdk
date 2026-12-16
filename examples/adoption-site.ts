@@ -12,6 +12,7 @@ import {
   PawPlacerError,
   PawPlacerInputError,
   type Pet,
+  PET_LISTING_FIELDS,
 } from "pawplacer-sdk";
 
 const PAGE_SIZE = 12;
@@ -19,7 +20,14 @@ const MAX_PAGE = 500;
 const LISTING_TTL_MS = 60 * 1000;
 const FORM_REFRESH_MS = 15 * 60 * 1000;
 const MAX_BODY_BYTES = 64 * 1024;
-const FACTS = ["species", "breed", "age_category", "sex", "size", "good_with"];
+const FACTS = [
+  "species",
+  "breed",
+  "age_category",
+  "sex",
+  "size",
+  ...PET_LISTING_FIELDS,
+];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const pawplacer = new PawPlacerClient();

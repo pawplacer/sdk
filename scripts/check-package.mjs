@@ -9,6 +9,6 @@ const { version } = require("pawplacer-sdk/package.json");
 for (const sdk of [commonjs, esm]) {
   assert.equal(typeof sdk.PawPlacerClient, "function");
   assert.equal(sdk.SDK_VERSION, version);
-  assert.equal(sdk.API_VERSION, "3.1.0");
+  assert.equal(sdk.API_VERSION, "3.2.0");
 }
 console.log(`Loaded pawplacer-sdk ${version} with require and import.`);

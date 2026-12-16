@@ -179,6 +179,12 @@ const PET_SPEC: Spec<Pet> = {
   temperaments: "string[]?",
   good_with: "string[]?",
   bad_with: "string[]?",
+  good_with_children: "boolean?|null",
+  good_with_cats: "boolean?|null",
+  good_with_dogs: "boolean?|null",
+  housetrained: "boolean?|null",
+  shots_current: "boolean?|null",
+  declawed: "boolean?|null",
   description: "string?|null",
   adoption_fee: "string?|null",
   custom_id: "string|null",
@@ -222,6 +228,7 @@ function checkOptions(options: unknown, context: string): void {
 }
 
 const FORM_FIELD_SPEC: Spec<FormField> = {
+  deprecated: "boolean?",
   key: "string",
   label: "string",
   type: oneOf(FORM_FIELD_TYPES),

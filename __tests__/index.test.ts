@@ -15,6 +15,8 @@ describe("package entrypoint", () => {
       "PET_AGE_CATEGORIES",
       "PET_COMPATIBILITIES",
       "PET_HEALTH",
+      "PET_LISTING_ANSWERS",
+      "PET_LISTING_FIELDS",
       "PET_SEXES",
       "PET_SIZES",
       "PET_SPECIES",
