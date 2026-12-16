@@ -8,7 +8,7 @@ The TypeScript client for the PawPlacer API: pets, people, applications, forms, 
 npm install pawplacer-sdk
 ```
 
-SDK 3.1 requires Node.js 22.12 or newer.
+SDK 3.2 requires Node.js 22.12 or newer.
 
 ## Quick start
 
@@ -44,13 +44,13 @@ for (const pet of data) {
   const facts = [
     label(form, "species", pet.species),
     label(form, "size", pet.size),
-    label(form, "good_with", pet.good_with),
+    label(form, "good_with_dogs", pet.good_with_dogs),
   ];
   console.log(pet.name, facts.filter(Boolean).join(" · "));
 }
 ```
 
-`label(form, "size", "x_small")` gives `"Extra Small"`, and `label(form, "good_with", ["kids", "first_time_owners"])` gives `"Kids, First-Time Owners"`. Lists are joined with commas, yes/no fields give `"Yes"` or `"No"`, an empty value gives `null`, and a value that matches no option, such as one your staff added, comes back unchanged.
+`label(form, "size", "x_small")` gives `"Extra Small"`, and `label(form, "good_with_dogs", true)` gives `"Yes"`. Lists are joined with commas, yes/no fields give `"Yes"` or `"No"`, an empty value gives `null`, and a value that matches no option, such as one your staff added, comes back unchanged.
 
 [`examples/adoption-site.ts`](./examples/adoption-site.ts) is a complete adoption site backend on `node:http`: a cached pet listing, profiles, the application form with its terms, and applications, with every PawPlacer error mapped to a status for the browser.
 
@@ -65,22 +65,43 @@ Every field is one key in one shape, the same when you read it and when you writ
 - A pet saved before `name`, `species`, `sex`, `age_category`, and `status` were required can read `null` for them. You can send that `null` back unchanged, but a write can't clear one that has a value.
 - The SDK's input types take keys. The HTTP API and the CLI also accept labels (`"Extra Small"`), numbers as strings, and `"true"` or `"false"`.
 
-| Key                     | Values                                                                                                                                                                                                                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `species`               | `dog`, `cat`, `rabbit`, `horse`, `small_furry`, `bird`, `barnyard`, `reptile`, `scales_fins_other`, `invertebrate`                                                                                                                                                          |
-| `sex`                   | `male`, `female`, `unknown`                                                                                                                                                                                                                                                 |
-| `age_category`          | `baby`, `young`, `adult`, `senior`                                                                                                                                                                                                                                          |
-| `size`                  | `x_small`, `small`, `medium`, `large`, `x_large`                                                                                                                                                                                                                            |
-| `health`                | `unknown`, `poor`, `good`, `great`                                                                                                                                                                                                                                          |
-| `good_with`, `bad_with` | `active_lifestyle`, `cats`, `disabled_mental`, `disabled_physical`, `dogs`, `families`, `first_time_owners`, `frequent_travelers`, `house_trained`, `kids`, `other_pets`, `outdoors_living`, `sedentary_lifestyle`, `seniors`, `small_apartments`, and any your staff added |
-| `temperaments`          | `affectionate`, `playful`, `shy`, `social`, the rest of `PET_TEMPERAMENTS`, and any your staff added                                                                                                                                                                        |
-| `status`                | `available`, `hold`, `medical_treatment`, `returned_to_owner`, the rest of your statuses, and keys starting with `custom_` for the ones you created; the status field's `options` list every one, and mark those a write can't set `settable: false`                        |
-| Person `type`           | `adopter`, `foster`, `surrender`, `volunteer`                                                                                                                                                                                                                               |
-| Person `status`         | `pending`, `active`, `training`, `inactive`, `denied`, `suspended`, `blocked`                                                                                                                                                                                               |
+| Key                                  | Values                                                                                                                                                                                                                                                                      |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `species`                            | `dog`, `cat`, `rabbit`, `horse`, `small_furry`, `bird`, `barnyard`, `reptile`, `scales_fins_other`, `invertebrate`                                                                                                                                                          |
+| `sex`                                | `male`, `female`, `unknown`                                                                                                                                                                                                                                                 |
+| `age_category`                       | `baby`, `young`, `adult`, `senior`                                                                                                                                                                                                                                          |
+| `size`                               | `x_small`, `small`, `medium`, `large`, `x_large`                                                                                                                                                                                                                            |
+| `health`                             | `unknown`, `poor`, `good`, `great`                                                                                                                                                                                                                                          |
+| `good_with`, `bad_with` (deprecated) | `active_lifestyle`, `cats`, `disabled_mental`, `disabled_physical`, `dogs`, `families`, `first_time_owners`, `frequent_travelers`, `house_trained`, `kids`, `other_pets`, `outdoors_living`, `sedentary_lifestyle`, `seniors`, `small_apartments`, and any your staff added |
+| `temperaments`                       | `affectionate`, `playful`, `shy`, `social`, the rest of `PET_TEMPERAMENTS`, and any your staff added                                                                                                                                                                        |
+| `status`                             | `available`, `hold`, `medical_treatment`, `returned_to_owner`, the rest of your statuses, and keys starting with `custom_` for the ones you created; the status field's `options` list every one, and mark those a write can't set `settable: false`                        |
+| Person `type`                        | `adopter`, `foster`, `surrender`, `volunteer`                                                                                                                                                                                                                               |
+| Person `status`                      | `pending`, `active`, `training`, `inactive`, `denied`, `suspended`, `blocked`                                                                                                                                                                                               |
 
 The fixed lists are exported as `PET_SPECIES`, `PET_SEXES`, `PET_AGE_CATEGORIES`, `PET_SIZES`, `PET_HEALTH`, `PET_COMPATIBILITIES`, `PET_TEMPERAMENTS`, `PERSON_TYPES`, `PERSON_STATUSES`, `SURRENDER_URGENCIES`, and `FORM_FIELD_TYPES`.
 
 ## Pets
+
+### Listing answers
+
+When the pet form has **Compatibility & house training** enabled, you can edit one answer without replacing the pet's `good_with` or `bad_with` lists. Use `good_with_children`, `good_with_cats`, `good_with_dogs`, `housetrained`, `shots_current` and, for cats, `declawed`. The last two report saved answers and exclude suggestions from medical records.
+
+Answers are `true`, `false` or `null`. Both unknown and unanswered read as `null`. Omit a key to keep its answer or send `null` to clear a yes or no. Writes also accept the strings `"true"`, `"false"`, `"null"`, `"yes"`, `"no"` and `"unknown"`.
+
+Starting with 3.2, a custom question that already uses a standard key gets a suffix such as `good_with_dogs_2`. Check the form for its exact key. Earlier API versions keep the original custom keys.
+
+The `good_with` and `bad_with` lists are deprecated for standard answers. They still work for shelter-specific choices. Writing either list replaces the entire list. Check `pets.getForm()` for available keys. The SDK exports `PET_LISTING_FIELDS`, `PET_LISTING_ANSWERS`, `PetListingField`, `PetListingAnswer` and `PetListingInput`.
+
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const client = new PawPlacerClient();
+await client.pets.update("DOG-42", {
+  good_with_dogs: true,
+  housetrained: false,
+  shots_current: null,
+});
+```
 
 ### List
 
@@ -131,13 +152,12 @@ const max = await pawplacer.pets.create({
   spayed: true,
   status: "available",
   custom_id: "DOG-2026-001",
-  visible_to_adopters: true,
 });
 
 console.log(`Created ${max.name} (${max.id})`);
 ```
 
-`name`, `species`, `sex`, `age_category`, and `status` are always required, plus every field your pet form marks `required`; the API names anything missing or unknown in the error's `details`. Pets in a public status are listed automatically unless the workspace controls visibility per pet. In that case, set `visible_to_adopters: true` to list a new pet. `custom_id` is unique in the workspace, so a second create with the same one fails with an error; with Pet ID automation on, `custom_id: null` assigns a new ID.
+`name`, `species`, `sex`, `age_category`, and `status` are always required, plus every field your pet form marks `required`; the API names anything missing or unknown in the error's `details`. Pets in a public status are listed automatically unless the workspace controls visibility per pet. In that case, new pets start hidden. `custom_id` is unique in the workspace, so a second create with the same one fails with an error; with Pet ID automation on, `custom_id: null` assigns a new ID.
 
 ### Record a placement
 
@@ -147,34 +167,22 @@ Send the contact with the pet. PawPlacer saves both together, so you won't end u
 import { PawPlacerClient } from "pawplacer-sdk";
 
 const client = new PawPlacerClient();
-await client.pets.update(
-  "DOG-42",
-  {
-    status: "adopted",
-    adopter: { name: "Kai Lee", email: "kai@example.org" },
-    outcome_date: "2026-11-01",
-  },
-  { idempotencyKey: "dog-42-adoption-2026-11-01" },
-);
-await client.pets.update(
-  "CAT-12",
-  {
-    status: "fostered",
-    foster: { id: "74210a65-ae78-4ab2-b48a-3a4ec68a812f" },
-    foster_start_date: "2026-11-01",
-  },
-  { idempotencyKey: "cat-12-foster-2026-11-01" },
-);
+await client.pets.update("DOG-42", {
+  status: "adopted",
+  adopter: { name: "Kai Lee", email: "kai@example.org" },
+  outcome_date: "2026-11-01",
+});
+await client.pets.update("CAT-12", {
+  status: "fostered",
+  foster: { id: "74210a65-ae78-4ab2-b48a-3a4ec68a812f" },
+  foster_start_date: "2026-11-01",
+});
 
-await client.pets.update(
-  "DOG-73",
-  {
-    status: "returned_to_owner",
-    reclaim_owner: { name: "Sam Lee", phone: "415-555-0138" },
-    outcome_date: "2026-11-02",
-  },
-  { idempotencyKey: "dog-73-return-2026-11-02" },
-);
+await client.pets.update("DOG-73", {
+  status: "returned_to_owner",
+  reclaim_owner: { name: "Sam Lee", phone: "415-555-0138" },
+  outcome_date: "2026-11-02",
+});
 ```
 
 **Adoption.** A name and valid email are required. To find a saved adopter, call `client.people.list({ type: "adopter", search: "Kai" })`. Send `adopter: { id }` for a pending or active adopter who has both on file. Sending a name creates a new person even if the email matches. PawPlacer closes any active foster assignment, removes the public listing and records no payment. Use PawPlacer for checkout, date corrections and adoption returns.
@@ -467,13 +475,13 @@ export const pawplacer = new PawPlacerClient({
 | `fetch`      | The global `fetch`. Pass your own to send requests through a proxy                                                                             |
 | `debug`      | Off. `true` logs each request's method and path and each retry with `console.debug`; a function receives them instead. Search text is left out |
 
-An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.1.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
+An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.2.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
 
 ### Retries and idempotency
 
 A call is retried up to `maxRetries` times after a timeout, a network error, or a 408, 429, 500, 502, 503, or 504, all within its `timeout`. Each attempt gets a share of the time left, so one hung attempt can't use up the whole call. The SDK waits as long as `Retry-After` asks; when that wait would run past the `timeout`, it fails at once with the API's error and its `retryAfterMs`.
 
-Every create and update sends an `Idempotency-Key`, a new random UUID per call unless you pass `idempotencyKey`, and the SDK's retries of that call reuse it. Match routine pet edits on `custom_id`. Give each placement or application its own key if a job might submit it again. Any string works: a key with characters outside printable ASCII, such as `"clé ✓"`, is sent percent-encoded as UTF-8 (`cl%C3%A9%20%E2%9C%93`), so the same key always sends the same header. The API keeps keys for 24 hours: a resent key returns the first result instead of saving twice, and the same key with a changed payload answers 409 `idempotency_conflict`. When a write fails with a `PawPlacerConnectionError`, a `PawPlacerResponseValidationError`, or `aborted`, the API may have saved it; retry with the error's `idempotencyKey`, which is set even when the SDK made the key.
+The SDK generates a random UUID for each write and reuses it on automatic retries. Separate calls get different keys unless you pass the same `idempotencyKey`. Match routine pet edits on `custom_id`. Give each placement or application its own key if a job might submit it again. Any string works: a key with characters outside printable ASCII, such as `"clé ✓"`, is sent percent-encoded as UTF-8 (`cl%C3%A9%20%E2%9C%93`), so the same key always sends the same header. The API keeps keys for 24 hours: a resent key returns the first result instead of saving twice, and the same key with a changed payload answers 409 `idempotency_conflict`. When a write fails with a `PawPlacerConnectionError`, a `PawPlacerResponseValidationError`, or `aborted`, the API may have saved it; retry with the error's `idempotencyKey`, which is set even when the SDK made the key.
 
 ### Response metadata and cancelling
 

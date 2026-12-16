@@ -155,11 +155,13 @@ export type PetHealth = (typeof PET_HEALTH)[number];
 export const PET_TEMPERAMENTS = [
   "affectionate",
   "aggressive",
+  "confident",
   "cuddly",
   "curious",
   "docile",
   "energetic",
   "fearful",
+  "foodMotivated",
   "gentle",
   "independent",
   "loyal",
@@ -168,6 +170,7 @@ export const PET_TEMPERAMENTS = [
   "playful",
   "protective",
   "quiet",
+  "resilient",
   "rough",
   "shy",
   "smart",
@@ -176,6 +179,30 @@ export const PET_TEMPERAMENTS = [
   "vocal",
 ] as const;
 export type PetTemperament = (typeof PET_TEMPERAMENTS)[number];
+
+export const PET_LISTING_ANSWERS = [true, false, null] as const;
+export type PetListingAnswer = (typeof PET_LISTING_ANSWERS)[number];
+export type PetListingInput =
+  | PetListingAnswer
+  | "yes"
+  | "no"
+  | "unknown"
+  | "true"
+  | "false"
+  | "null";
+export const PET_LISTING_FIELDS = [
+  "good_with_children",
+  "good_with_cats",
+  "good_with_dogs",
+  "housetrained",
+  "shots_current",
+  "declawed",
+] as const;
+export type PetListingField = (typeof PET_LISTING_FIELDS)[number];
+type PetListingAnswers<T = PetListingAnswer> = Partial<
+  Record<PetListingField, T>
+>;
+
 /** Built-in `good_with` and `bad_with` values. Options your staff added keep their own text as the value. */
 export const PET_COMPATIBILITIES = [
   "active_lifestyle",
@@ -221,7 +248,7 @@ export type PetStatus =
  * keys too. Keys for fields the pet's form hides are absent, and so are
  * internal-only fields unless you read with `includeInternal`.
  */
-export interface Pet {
+export interface Pet extends PetListingAnswers {
   id: string;
   /** `null` only on records saved before a name was required. */
   name: string | null;
@@ -260,7 +287,9 @@ export interface Pet {
   health?: PetHealth | null;
   special_needs?: string[];
   temperaments?: (PetTemperament | (string & {}))[];
+  /** @deprecated Use individual listing fields for standard answers. */
   good_with?: (PetCompatibility | (string & {}))[];
+  /** @deprecated Use individual listing fields for standard answers. */
   bad_with?: (PetCompatibility | (string & {}))[];
   description?: string | null;
   /** The fee to show: the pet's own fee, or the fee from your adoption fee rules when it has none. */
@@ -298,7 +327,7 @@ export interface Pet {
  * always required, plus every field the pet form marks `required`. Read-only
  * keys are ignored and `null` leaves a field out.
  */
-export interface PetInput {
+export interface PetInput extends PetListingAnswers<PetListingInput> {
   name: string;
   alternative_names?: string | null;
   species: PetSpecies;
@@ -333,7 +362,9 @@ export interface PetInput {
   health?: PetHealth | null;
   special_needs?: readonly string[] | null;
   temperaments?: readonly (PetTemperament | (string & {}))[] | null;
+  /** @deprecated Use individual listing fields for standard answers. */
   good_with?: readonly (PetCompatibility | (string & {}))[] | null;
+  /** @deprecated Use individual listing fields for standard answers. */
   bad_with?: readonly (PetCompatibility | (string & {}))[] | null;
   description?: string | null;
   /** The pet's own fee. `null` lets your adoption fee rules apply. */
@@ -660,6 +691,7 @@ export type FormFieldType = (typeof FORM_FIELD_TYPES)[number];
 
 /** One field of a form. Fields come in display order; hidden fields aren't listed. */
 export interface FormField {
+  deprecated?: boolean;
   /** The record key. */
   key: string;
   label: string;
@@ -739,7 +771,7 @@ export interface RateLimitInfo {
 export interface ApiResponseMeta {
   /** Include in support requests. */
   requestId?: string;
-  /** The API version that answered, such as `3.1.0`. */
+  /** The API version that answered, such as `3.2.0`. */
   apiVersion?: string;
   /** When the API built the response, as an ISO-8601 timestamp. */
   generatedAt?: string;

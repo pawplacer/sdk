@@ -64,13 +64,19 @@ const PET_FORM = makePetFormBody({
       options: [{ value: "x_small", label: "Extra Small" }],
     }),
     makeField({
-      key: "good_with",
-      label: "Good with",
-      type: "multi_select",
-      options: [
-        { value: "kids", label: "Kids" },
-        { value: "first_time_owners", label: "First-Time Owners" },
-      ],
+      key: "good_with_children",
+      label: "Good with children",
+      type: "boolean",
+    }),
+    makeField({
+      key: "housetrained",
+      label: "Housetrained",
+      type: "boolean",
+    }),
+    makeField({
+      key: "shots_current",
+      label: "Shots current",
+      type: "boolean",
     }),
   ],
 });
@@ -92,14 +98,32 @@ function api(request: RecordedRequest): StubResponse {
       };
     case "GET /api/pets":
       return {
-        body: page([makePet({ size: "x_small" })], {
-          total: 13,
-          hasMore: true,
-        }),
+        body: page(
+          [
+            makePet({
+              size: "x_small",
+              good_with_children: true,
+              housetrained: false,
+              shots_current: null,
+            }),
+          ],
+          {
+            total: 13,
+            hasMore: true,
+          },
+        ),
         headers: publicOnly,
       };
     case `GET /api/pets/${PET_ID}`:
-      return { body: makePet({ size: "x_small" }), headers: publicOnly };
+      return {
+        body: makePet({
+          size: "x_small",
+          good_with_children: true,
+          housetrained: false,
+          shots_current: null,
+        }),
+        headers: publicOnly,
+      };
     case "POST /api/people":
       return {
         body: makePerson({
@@ -188,7 +212,8 @@ describe("examples/adoption-site.ts", () => {
           facts: [
             { label: "Species", value: "Dog" },
             { label: "Size", value: "Extra Small" },
-            { label: "Good with", value: "Kids, First-Time Owners" },
+            { label: "Good with children", value: "Yes" },
+            { label: "Housetrained", value: "No" },
           ],
         },
       ],

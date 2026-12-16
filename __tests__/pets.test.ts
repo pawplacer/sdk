@@ -18,6 +18,44 @@ const stub = useStubServer();
 
 const PUBLIC_ONLY = { "x-pawplacer-public-only": "true" };
 
+describe("listing answers", () => {
+  it("returns saved answers and sends only the requested edits", async () => {
+    const answers = {
+      good_with_children: null,
+      good_with_cats: false,
+      good_with_dogs: true,
+      housetrained: null,
+      shots_current: true,
+      declawed: false,
+    } as const;
+    stub.handler = () => ({ body: makePet({ species: "cat", ...answers }) });
+    const pets = stub.client().pets;
+    const input: PetInput = {
+      ...MINIMAL_PET_INPUT,
+      species: "cat",
+      ...answers,
+      temperaments: ["confident", "foodMotivated", "resilient"],
+    };
+    expect(await pets.create(input)).toMatchObject(answers);
+    expect(stub.requests[0].body).toEqual(input);
+    const changes = {
+      shots_current: null,
+      good_with_dogs: "unknown",
+      good_with_cats: "yes",
+      housetrained: "no",
+    } as const;
+    await pets.update(PET_ID, changes);
+    expect(stub.requests[1].body).toEqual(changes);
+  });
+
+  it("rejects malformed answers on a list", async () => {
+    stub.handler = () => ({
+      body: page([{ ...makePet(), shots_current: "maybe" }]),
+    });
+    await expect(stub.client().pets.list()).rejects.toThrow(/shots_current/);
+  });
+});
+
 describe("pets.list", () => {
   it("sends filters as query params, repeating several statuses and species", async () => {
     stub.handler = () => ({

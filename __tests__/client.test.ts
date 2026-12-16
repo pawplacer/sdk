@@ -124,7 +124,7 @@ describe("construction", () => {
     expect(headers.accept).toBe("application/json");
     expect(headers["user-agent"]).toBe(`pawplacer-sdk/${SDK_VERSION}`);
     expect(headers["x-api-version"]).toBe(API_VERSION);
-    expect(API_VERSION).toBe("3.1.0");
+    expect(API_VERSION).toBe("3.2.0");
   });
 
   it("sends JSON bodies with a content type, and refuses a body that isn't JSON before sending", async () => {
@@ -327,7 +327,7 @@ describe("API version", () => {
     });
   });
 
-  it.each(["3.0.0", "3.1.0", "3.4.1"])(
+  it.each(["3.0.0", "3.1.0", "3.2.0", "3.4.1"])(
     "accepts API %s, contracts included",
     async (version) => {
       stub.handler = (req) =>
@@ -338,7 +338,7 @@ describe("API version", () => {
 
       expect((await client.pets.get(PET_ID)).id).toBe(PET_ID);
       expect((await client.contracts.get("adopter")).content).toBe("# Terms");
-      expect(stub.requests[1].headers["x-api-version"]).toBe("3.1.0");
+      expect(stub.requests[1].headers["x-api-version"]).toBe("3.2.0");
     },
   );
 
@@ -582,7 +582,7 @@ describe("responseMeta", () => {
       body: makePet(),
       headers: {
         "x-request-id": "req_9",
-        "x-api-version": "3.1.0",
+        "x-api-version": "3.2.0",
         "x-generated-at": "2026-01-01T00:00:00Z",
         "x-ratelimit-limit": "250",
         "x-ratelimit-remaining": "249",
@@ -597,7 +597,7 @@ describe("responseMeta", () => {
 
     expect(responseMeta(pet)).toEqual({
       requestId: "req_9",
-      apiVersion: "3.1.0",
+      apiVersion: "3.2.0",
       generatedAt: "2026-01-01T00:00:00Z",
       rateLimit: { limit: 250, remaining: 249, reset: 1767225600 },
       idempotencyReplay: true,
@@ -665,7 +665,7 @@ describe("responseMeta", () => {
     });
 
     expect(responseMeta(await stub.client().pets.list())).toEqual({
-      apiVersion: "3.1.0",
+      apiVersion: "3.2.0",
     });
   });
 
