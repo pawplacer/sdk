@@ -495,7 +495,7 @@ export interface PersonApplication {
 }
 
 export interface ApplicationInput {
-  /** PawPlacer pet UUIDs the applicant chose: 1 to the form's `max_pets`, no repeats. */
+  /** Use `[]` for a general application or up to `max_pets` distinct PawPlacer pet UUIDs. */
   pet_ids: readonly string[];
   /** Required when the form's `terms_required` is true: send true once the applicant accepts the terms. */
   terms_accepted?: boolean;
@@ -615,12 +615,14 @@ interface PersonInputFields {
 export type PersonInput =
   | (PersonInputFields & {
       type: "adopter";
+      prescreen?: boolean;
       status?: AdopterCreateStatus;
       application?: ApplicationInput;
       pets?: never;
     })
   | (PersonInputFields & {
       type: "foster";
+      prescreen?: boolean;
       status?: PersonStatus;
       capacity?: number | null;
       application?: ApplicationInput;
@@ -628,6 +630,7 @@ export type PersonInput =
     })
   | (PersonInputFields & {
       type: "surrender";
+      prescreen?: never;
       status?: PersonStatus;
       /** Existing or new pets, saved in the same transaction as the surrender. */
       pets?: readonly SurrenderPetInput[];
@@ -635,6 +638,7 @@ export type PersonInput =
     })
   | (PersonInputFields & {
       type: "volunteer";
+      prescreen?: boolean;
       status?: PersonStatus;
       skills?: readonly string[] | null;
       interests?: readonly string[] | null;
@@ -720,7 +724,7 @@ export interface PetForm extends Form {
 export interface ApplicationFormSettings {
   /** False when this type's form doesn't take applications. */
   enabled: boolean;
-  /** False when applicants can't choose pets, so the API refuses applications. */
+  /** When false, submit a general application with `pet_ids: []`. */
   pet_selection_enabled: boolean;
   max_pets: number;
   /** True when the applicant must accept `contracts.get(type)` first. */
@@ -771,7 +775,7 @@ export interface RateLimitInfo {
 export interface ApiResponseMeta {
   /** Include in support requests. */
   requestId?: string;
-  /** The API version that answered, such as `3.2.0`. */
+  /** The API version that answered, such as `3.3.0`. */
   apiVersion?: string;
   /** When the API built the response, as an ISO-8601 timestamp. */
   generatedAt?: string;

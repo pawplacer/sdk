@@ -280,6 +280,15 @@ describe("examples/adoption-site.ts", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
+  it("submits a general application without a pet", async () => {
+    stub.handler = api;
+    const response = await post({ ...application, petIds: [] });
+    expect(response.status).toBe(201);
+    expect(stub.requests[0].body).toMatchObject({
+      application: { pet_ids: [] },
+    });
+  });
+
   it("submits an application once, keyed by the submission", async () => {
     stub.handler = api;
     const first = await post(application);
@@ -309,10 +318,11 @@ describe("examples/adoption-site.ts", () => {
       { ...application, termsAccepted: "yes" },
       "Accept the adoption terms to apply.",
     ],
-    [{ ...application, petIds: ["max"] }, "Choose 1 to 2 pets by their IDs."],
+    [{ ...application, petIds: ["max"] }, "Send petIds as a list of pet IDs."],
+    [{ ...application, petIds: "max" }, "Send petIds as a list of pet IDs."],
     [
       { ...application, petIds: [PET_ID, PET_ID, PET_ID] },
-      "Choose 1 to 2 pets by their IDs.",
+      "Choose up to 2 pets.",
     ],
     [{ ...application, submissionId: " " }, "submissionId is required."],
     [

@@ -1,5 +1,11 @@
 # PawPlacer SDK changelog
 
+## [3.3.0]
+
+Pass `prescreen: true` with a name and email to create a pending adopter, foster or volunteer. Use **Send full application** in PawPlacer to collect the remaining answers on that profile.
+
+Submit a general adoption or foster application with `application: { pet_ids: [] }`. The example adoption site now accepts applications when pet selection is off.
+
 ## [3.2.0]
 
 Read and update individual compatibility and house training answers, current shots and declaw status on enabled pet forms. Use `true`, `false` or `null`. The `good_with` and `bad_with` lists are deprecated for standard answers. They still work for shelter-specific choices. Writing either list replaces the entire list. The new temperament choices are `confident`, `foodMotivated` and `resilient`.
