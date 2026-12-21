@@ -8,7 +8,7 @@ The TypeScript client for the PawPlacer API: pets, people, applications, forms, 
 npm install pawplacer-sdk
 ```
 
-SDK 3.2 requires Node.js 22.12 or newer.
+SDK 3.3 requires Node.js 22.12 or newer.
 
 ## Quick start
 
@@ -303,7 +303,9 @@ for (const person of data) {
 
 ### Applications
 
-An adopter or foster `application` creates the pending person and their application for up to the form's `max_pets` pets in one request. Load the form once, and show the terms from `contracts.get(type)` when `terms_required` is true.
+To start a prescreen, use `await pawplacer.people.create({ type: "adopter", name: "Jane Smith", email: "jane@example.com", prescreen: true })`. This also works for fosters and volunteers. A second prescreen for the same email and role is refused. Staff can use **Send full application** from the Inbox or pending profile. The personal link attaches the answers to that profile.
+
+An adopter or foster `application` creates the pending person and saves their answers in application history. Pass `pet_ids: []` for a general application, including when `pet_selection_enabled` is false. When applicants can choose pets, send up to `max_pets` distinct pet IDs. Load the form once, and show the terms from `contracts.get(type)` when `terms_required` is true.
 
 Make a submission ID when the applicant opens the form and send it as `idempotencyKey`. If their submit is sent again (a double click, or your server retrying), the same ID returns the application already saved instead of saving a second one. Any string works:
 
@@ -329,8 +331,11 @@ export async function apply(
   },
 ) {
   const { application } = form;
-  if (!application?.enabled || !application.pet_selection_enabled) {
+  if (!application?.enabled) {
     throw new Error("This shelter isn't taking applications online.");
+  }
+  if (petIds.length && !application.pet_selection_enabled) {
+    throw new Error("This form only accepts general applications.");
   }
   const answers = Object.fromEntries(
     Object.entries(applicant.answers).filter(([key]) => askable.has(key)),
@@ -475,7 +480,7 @@ export const pawplacer = new PawPlacerClient({
 | `fetch`      | The global `fetch`. Pass your own to send requests through a proxy                                                                             |
 | `debug`      | Off. `true` logs each request's method and path and each retry with `console.debug`; a function receives them instead. Search text is left out |
 
-An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.2.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
+An invalid or unknown option throws a `PawPlacerInputError`, and one removed since 1.x says what replaced it. Every request sends `X-Api-Version: 3.3.0` (`API_VERSION`), and a response that isn't from API version 3 is refused rather than returned in a shape the SDK doesn't expect.
 
 ### Retries and idempotency
 

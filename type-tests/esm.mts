@@ -28,7 +28,7 @@ const pawplacer = new PawPlacerClient({ apiKey: "test-api-key" });
 const pets: PetsApi = pawplacer.pets;
 const options: WriteOptions = { idempotencyKey: "submission-42" };
 const updateOptions: PetUpdateOptions = { expectedUpdatedAt: new Date() };
-const version: "3.2.0" = API_VERSION;
+const version: "3.3.0" = API_VERSION;
 const species: readonly PetSpecies[] = PET_SPECIES;
 const size: (typeof PET_SIZES)[number] = "x_small";
 

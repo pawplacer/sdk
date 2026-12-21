@@ -103,11 +103,6 @@ function checkApplication(input: unknown, type: PersonType): void {
       "Person application pet_ids must be a list of pet UUIDs.",
     );
   }
-  if (petIds.length === 0) {
-    throw new PawPlacerInputError(
-      "Person application must include at least one pet_id.",
-    );
-  }
   if (
     new Set(petIds.map((id: string) => id.toLowerCase())).size !== petIds.length
   ) {
@@ -153,6 +148,20 @@ function checkPersonInput(input: unknown): JsonRecord {
   const person = requireRecord(input, "Person");
   assertPersonType(person.type, "Person");
   requireFields(person, ["name"], "Person");
+  if (person.prescreen !== undefined && typeof person.prescreen !== "boolean")
+    throw new PawPlacerInputError("Person prescreen must be a boolean.");
+  if (person.prescreen === true) {
+    requireFields(person, ["email"], "Prescreen");
+    if (
+      person.type === "surrender" ||
+      person.application != null ||
+      (person.status != null && person.status !== "pending")
+    ) {
+      throw new PawPlacerInputError(
+        "A prescreen must be a pending adopter, foster or volunteer without an application.",
+      );
+    }
+  }
   if (person.application != null) {
     if (person.pets != null) {
       throw new PawPlacerInputError(
@@ -243,8 +252,8 @@ export class PeopleApi {
   /**
    * Creates an adopter, foster, surrender, or volunteer and returns them.
    *
-   * - An adopter or foster `application` submits a pending application for
-   *   the pets in `pet_ids`. Pass the submission's own `idempotencyKey` so a
+   * - An adopter or foster `application` submits a pending application.
+   *   Use `pet_ids: []` for a general application. Pass its own `idempotencyKey` so a
    *   resent submission returns the first application instead of a second.
    * - A surrender's `pets` links existing pets, creates new ones, or
    *   describes pets for staff to review, in the same transaction.

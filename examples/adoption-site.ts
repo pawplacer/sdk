@@ -128,11 +128,19 @@ function askable(field: FormField): boolean {
   return !field.internal && !ASKED_SEPARATELY.has(field.key);
 }
 
-function applicationForm() {
+function applicationSettings() {
   const settings = forms.adopter.application;
-  if (!settings?.enabled || !settings.pet_selection_enabled) {
+  if (!settings?.enabled) {
     throw new HttpError(503, "Applications are closed right now.");
   }
+  return {
+    ...settings,
+    maxPets: settings.pet_selection_enabled ? settings.max_pets : 0,
+  };
+}
+
+function applicationForm() {
+  const settings = applicationSettings();
   return {
     questions: forms.adopter.fields
       .filter(askable)
@@ -144,7 +152,7 @@ function applicationForm() {
         options: options ?? [],
         help: help_text,
       })),
-    maxPets: settings.max_pets,
+    maxPets: settings.maxPets,
     terms: settings.terms_required ? forms.terms.content : null,
   };
 }
@@ -167,14 +175,21 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 }
 
 function petIds(value: unknown, max: number): string[] {
-  const items: unknown[] = Array.isArray(value) ? value : [];
-  const ids = items.filter(
-    (id): id is string => typeof id === "string" && UUID.test(id),
-  );
-  if (!ids.length || ids.length !== items.length || ids.length > max) {
-    throw new HttpError(400, `Choose 1 to ${max} pets by their IDs.`);
+  if (
+    !Array.isArray(value) ||
+    !value.every((id): id is string => typeof id === "string" && UUID.test(id))
+  ) {
+    throw new HttpError(400, "Send petIds as a list of pet IDs.");
   }
-  return ids;
+  if (value.length > max) {
+    throw new HttpError(
+      400,
+      max
+        ? `Choose up to ${max} pets.`
+        : "This form only accepts general applications.",
+    );
+  }
+  return value;
 }
 
 function readAnswers(value: unknown) {
@@ -214,10 +229,7 @@ function readApplication(input: unknown) {
     throw new HttpError(400, "Send the application as a JSON object.");
   }
   const body = input as Record<string, unknown>;
-  const settings = forms.adopter.application;
-  if (!settings?.enabled || !settings.pet_selection_enabled) {
-    throw new HttpError(503, "Applications are closed right now.");
-  }
+  const settings = applicationSettings();
   const submissionId = text(body, "submissionId");
   const email = text(body, "email");
   if (!email.includes("@")) throw new HttpError(400, "email isn't valid.");
@@ -233,7 +245,7 @@ function readApplication(input: unknown) {
       name: text(body, "name"),
       email,
       application: {
-        pet_ids: petIds(body.petIds, settings.max_pets),
+        pet_ids: petIds(body.petIds, settings.maxPets),
         template_id: settings.template_id,
         terms_accepted: termsAccepted,
       },

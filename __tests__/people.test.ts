@@ -248,8 +248,67 @@ describe("people.create", () => {
     expect(stub.requests).toHaveLength(0);
   });
 
+  it.each(["adopter", "foster", "volunteer"] as const)(
+    "creates a pending %s prescreen",
+    async (type) => {
+      stub.handler = () => ({
+        body: makePerson({ type, status: "pending", capacity: null }),
+      });
+      const payload = {
+        type,
+        name: "Jane",
+        email: "jane@example.com",
+        prescreen: true,
+      };
+      await stub.client().people.create(payload);
+      expect(stub.requests[0].body).toEqual(payload);
+    },
+  );
+  it("rejects incomplete or conflicting prescreens", async () => {
+    const payload = { type: "adopter", name: "Jane", prescreen: true } as const;
+    await expect(stub.client().people.create(payload)).rejects.toThrow("email");
+    await expect(
+      stub.client().people.create({
+        ...payload,
+        email: "jane@example.com",
+        application: { pet_ids: [] },
+      }),
+    ).rejects.toThrow("pending");
+    expect(stub.requests).toHaveLength(0);
+  });
+
   describe("applications", () => {
     const application = { pet_ids: [PET_ID], terms_accepted: true } as const;
+
+    it.each(["adopter", "foster"] as const)(
+      "submits a general %s application",
+      async (type) => {
+        const saved = {
+          id: "app-1",
+          pet_ids: [],
+          submitted_at: "2026-01-01T00:00:00Z",
+        };
+        stub.handler = () => ({
+          body: makePerson({
+            type,
+            status: "pending",
+            capacity: null,
+            application: saved,
+          }),
+        });
+        const person = await stub.client().people.create({
+          type,
+          name: "Jane",
+          application: { pet_ids: [] },
+        });
+        expect(stub.requests[0].body).toEqual({
+          type,
+          name: "Jane",
+          application: { pet_ids: [] },
+        });
+        expect(person.application).toEqual(saved);
+      },
+    );
 
     it("submits an adopter application", async () => {
       stub.handler = () => ({
@@ -291,7 +350,7 @@ describe("people.create", () => {
     it.each<[Record<string, unknown>, string]>([
       [{ pet_ids: "x" }, "pet_ids must be a list of pet UUIDs."],
       [{ pet_ids: ["not-a-uuid"] }, "pet_ids must be a list of pet UUIDs."],
-      [{ pet_ids: [] }, "at least one pet_id"],
+      [{ pet_ids: null }, "pet_ids must be a list of pet UUIDs."],
       [{ pet_ids: [PET_ID, PET_ID.toUpperCase()] }, "pet_ids must be unique"],
       [{ terms: true }, "Unknown person application field: terms"],
     ])("refuses application %o", async (overrides, message) => {
