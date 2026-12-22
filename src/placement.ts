@@ -5,8 +5,12 @@ import { PERSON_TYPES, type PlacementField } from "./types";
 const RECLAIM_TYPES: readonly string[] = ["owner", ...PERSON_TYPES, "donor"];
 const OWNER_FIELDS = ["name", "email", "phone", "type"];
 const NESTED_FIELDS = ["application", "pets", "surrender_pet_items", "pet_ids"];
+const CONTACT_STATUSES: Partial<Record<PlacementField, readonly string[]>> = {
+  adopter: ["pending", "active"],
+  foster: ["training", "active"],
+};
 
-function validContactEmail(email: string) {
+function isEmail(email: string): boolean {
   const value = email.trim();
   const local = value.split("@", 1)[0];
   return (
@@ -19,6 +23,11 @@ function validContactEmail(email: string) {
   );
 }
 
+/**
+ * Checks a contact before you send it, and returns what to fix by field. An
+ * empty object means it passed. The API still checks saved people, your
+ * workspace's own fields, and foster capacity.
+ */
 export function placementContactErrors(
   field: PlacementField,
   contact: unknown,
@@ -61,7 +70,7 @@ export function placementContactErrors(
     errors.name = "must contain a letter and no control characters.";
   }
   if (field === "adopter" || (email != null && email !== "")) {
-    if (typeof email !== "string" || !validContactEmail(email)) {
+    if (typeof email !== "string" || !isEmail(email)) {
       errors.email = "must be a valid email address such as kai@example.org.";
     }
   }
@@ -69,34 +78,20 @@ export function placementContactErrors(
     const extra = Object.keys(contact).find(
       (key) => !OWNER_FIELDS.includes(key),
     );
-    if (extra)
-      return {
-        ...errors,
-        [extra]: "isn't an owner field. Send name, email or phone.",
-      };
-    if (phone != null && typeof phone !== "string")
+    if (extra) {
+      errors[extra] = "isn't an owner field. Send name, email or phone.";
+    } else if (phone != null && typeof phone !== "string") {
       errors.phone = "must be text.";
+    }
     return errors;
   }
 
   for (const key of NESTED_FIELDS) {
     if (key in contact) errors[key] = "isn't a contact field.";
   }
-  if (
-    field === "adopter" &&
-    status != null &&
-    status !== "pending" &&
-    status !== "active"
-  ) {
-    errors.status = "must be pending or active.";
-  }
-  if (
-    field === "foster" &&
-    status != null &&
-    status !== "training" &&
-    status !== "active"
-  ) {
-    errors.status = "must be training or active.";
+  const statuses = CONTACT_STATUSES[field];
+  if (statuses && status != null && !statuses.some((s) => s === status)) {
+    errors.status = `must be ${statuses.join(" or ")}.`;
   }
   if (
     (field === "foster" || type === "foster") &&

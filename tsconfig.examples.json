@@ -2,6 +2,8 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "baseUrl": ".",
+    "jsx": "react-jsx",
+    "lib": ["es2022", "es2024.string", "dom"],
     "noEmit": true,
     "noUnusedLocals": true,
     "paths": {

@@ -14,7 +14,7 @@ const MIN_ATTEMPT_MS = 2_000;
 const MAX_BACKOFF_MS = 3_000;
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 
-export interface TransportConfig {
+interface TransportConfig {
   apiUrl: string;
   apiKey: string;
   fetch: typeof fetch;
@@ -183,27 +183,15 @@ export class Transport {
         ? idempotencyKey
         : encodeURIComponent(idempotencyKey.toWellFormed());
     }
-    for (const [name, value] of Object.entries(headers)) {
-      try {
-        new Headers({ [name]: value });
-      } catch (error) {
-        throw new PawPlacerInputError(
-          `The ${name} header can't be sent: it has a line break or a character HTTP headers can't carry.`,
-          { cause: error },
-        );
-      }
-    }
     if (call.body === undefined) return { method: call.method, headers };
-    let body: string;
+    headers["Content-Type"] = "application/json";
     try {
-      body = JSON.stringify(call.body);
+      return { method: call.method, headers, body: JSON.stringify(call.body) };
     } catch (error) {
       throw new PawPlacerInputError("The request body can't be sent as JSON.", {
         cause: error,
       });
     }
-    headers["Content-Type"] = "application/json";
-    return { method: call.method, headers, body };
   }
 
   private async attempt<T>(exchange: Exchange<T>, ms: number): Promise<T> {

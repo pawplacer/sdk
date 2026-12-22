@@ -52,7 +52,7 @@ function parseRateLimit(headers: Headers): RateLimitInfo | undefined {
 export function parseResponseMeta(headers: Headers): ApiResponseMeta {
   const flag = (name: string) =>
     headers.get(name)?.toLowerCase() === "true" || undefined;
-  const meta: ApiResponseMeta = {
+  return {
     requestId: headers.get("x-request-id") || undefined,
     apiVersion: headers.get("x-api-version") || undefined,
     generatedAt: headers.get("x-generated-at") || undefined,
@@ -61,8 +61,4 @@ export function parseResponseMeta(headers: Headers): ApiResponseMeta {
     sampleData: flag("x-pawplacer-sample-data"),
     publicOnly: flag("x-pawplacer-public-only"),
   };
-  for (const key of Object.keys(meta) as (keyof ApiResponseMeta)[]) {
-    if (meta[key] === undefined) delete meta[key];
-  }
-  return meta;
 }

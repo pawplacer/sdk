@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PawPlacerApiError } from "../src/errors";
-import { placementContactErrors } from "../src/placement";
 import { UUID_PATTERN } from "../src/input";
+import { placementContactErrors } from "../src/placement";
 import type { PetInput } from "../src/types";
 import {
   MINIMAL_PET_INPUT,

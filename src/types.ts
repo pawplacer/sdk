@@ -304,7 +304,7 @@ export interface Pet extends PetListingAnswers {
   hold_until?: string | null;
   /** Tag labels, from the tags field's `options` in `pets.getForm()`. */
   tags?: string[];
-  /** Shown on your adoption pages (with a public status). New pets start hidden. */
+  /** Whether adopters can see the pet while its status is public. */
   visible_to_adopters: boolean;
   /** The pet's form: `pets.getForm(pet.template_id)` returns it. Write another form's ID to switch forms. */
   template_id: string;
@@ -377,7 +377,7 @@ export interface PetInput extends PetListingAnswers<PetListingInput> {
   hold_until?: string | null;
   /** Tag labels, from the tags field's `options` in `pets.getForm()`. */
   tags?: readonly string[] | null;
-  /** Defaults to false. */
+  /** Only matters if your workspace hides individual pets, where new pets start hidden. */
   visible_to_adopters?: boolean;
   template_id?: string;
   location_found?: string | null;
