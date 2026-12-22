@@ -1,5 +1,10 @@
 import { PawPlacerInputError } from "./errors";
-import { MAX_TIMEOUT_MS, requireRecord, wholeNumber } from "./input";
+import {
+  MAX_TIMEOUT_MS,
+  rejectUnknownKeys,
+  requireRecord,
+  wholeNumber,
+} from "./input";
 import { AdoptionFeesApi } from "./resources/adoption-fees";
 import { ContractsApi } from "./resources/contracts";
 import { PeopleApi } from "./resources/people";
@@ -19,7 +24,7 @@ type Scope = Record<string, unknown> & {
   navigator?: { userAgent?: unknown };
 };
 
-const scope: Scope = globalThis;
+const runtime: Scope = globalThis;
 
 export function runsInBrowser(scope: Scope): boolean {
   if (
@@ -40,7 +45,7 @@ export function runsInBrowser(scope: Scope): boolean {
 }
 
 function environment(name: string): string | undefined {
-  return scope.process?.env?.[name]?.trim() || undefined;
+  return runtime.process?.env?.[name]?.trim() || undefined;
 }
 
 function resolveApiKey(apiKey: unknown): string {
@@ -110,15 +115,6 @@ const REPLACED_OPTIONS: Record<string, string> = {
     "cache is gone: every call reads from the API. Cache results in your own app if you need to.",
 };
 
-function refuseUnknownOptions(options: object): void {
-  for (const key of Object.keys(options)) {
-    if (Object.hasOwn(CONFIG_OPTIONS, key)) continue;
-    throw new PawPlacerInputError(
-      REPLACED_OPTIONS[key] ?? `Unknown PawPlacerClient option: ${key}.`,
-    );
-  }
-}
-
 function debugLogger(debug: unknown) {
   if (typeof debug === "function") return debug as (...args: unknown[]) => void;
   if (debug !== undefined && typeof debug !== "boolean") {
@@ -131,11 +127,6 @@ function debugLogger(debug: unknown) {
 
 function resolveFetch(custom: unknown): typeof fetch {
   if (custom === undefined) {
-    if (typeof globalThis.fetch !== "function") {
-      throw new PawPlacerInputError(
-        "This runtime has no global fetch. Pass one as the fetch option.",
-      );
-    }
     return (input, init) => globalThis.fetch(input, init);
   }
   if (typeof custom !== "function") {
@@ -156,9 +147,13 @@ export class PawPlacerClient {
   readonly contracts: ContractsApi;
 
   constructor(config: PawPlacerConfig = {}) {
-    requireRecord(config, "PawPlacerClient options");
-    refuseUnknownOptions(config);
-    if (runsInBrowser(scope)) {
+    rejectUnknownKeys(
+      requireRecord(config, "PawPlacerClient options"),
+      CONFIG_OPTIONS,
+      "PawPlacerClient option",
+      REPLACED_OPTIONS,
+    );
+    if (runsInBrowser(runtime)) {
       throw new PawPlacerInputError(
         "The PawPlacer SDK runs only on a server, so your API key stays secret. Call it from your backend and send the results to the browser.",
         { code: "browser_not_allowed" },

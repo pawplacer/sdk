@@ -21,6 +21,7 @@ import {
   type PersonForm,
   type Pet,
   type PetForm,
+  PLACEMENT_FIELDS,
 } from "./types";
 
 const KINDS = {
@@ -214,13 +215,11 @@ const OPTION_SPEC: Spec<FormOption> = {
   value: "string",
   label: "string",
   settable: "false?",
-  person_field: oneOf(["adopter", "foster", "reclaim_owner"], {
-    optional: true,
-  }),
+  person_field: oneOf(PLACEMENT_FIELDS, { optional: true }),
   person_required: "boolean?",
 };
 
-function checkOptions(options: unknown, context: string): void {
+function checkFieldOptions(options: unknown, context: string): void {
   if (!Array.isArray(options)) fail(`${context} must be a list.`, options);
   options.forEach((option, index) => {
     checkShape<FormOption>(option, OPTION_SPEC, `${context}[${index}]`);
@@ -245,11 +244,11 @@ function validateFields(response: JsonRecord, context: string): FormField[] {
   return expectArray(response, "fields", context).map((value, index) => {
     const path = `fields[${index}]`;
     const field = checkShape<FormField>(value, FORM_FIELD_SPEC, path);
-    if (field.options) checkOptions(field.options, `${path}.options`);
+    if (field.options) checkFieldOptions(field.options, `${path}.options`);
     for (const [species, options] of Object.entries(
       field.options_by_species ?? {},
     )) {
-      checkOptions(options, `${path}.options_by_species.${species}`);
+      checkFieldOptions(options, `${path}.options_by_species.${species}`);
     }
     return field;
   });

@@ -14,21 +14,21 @@ import {
 } from "../input";
 import { buildSearchParams, isRecord, type JsonRecord } from "../internal";
 import { paginate } from "../paginate";
+import { placementContactErrors } from "../placement";
 import { responseMeta } from "../response-meta";
 import type { Transport } from "../transport";
-import { placementContactErrors } from "../placement";
-import { PLACEMENT_FIELDS } from "../types";
-import type {
-  PaginatedResponse,
-  Pet,
-  PetChanges,
-  PetForm,
-  PetGetOptions,
-  PetInput,
-  PetListParams,
-  PetUpdateOptions,
-  ReadOptions,
-  WriteOptions,
+import {
+  type PaginatedResponse,
+  type Pet,
+  type PetChanges,
+  type PetForm,
+  type PetGetOptions,
+  type PetInput,
+  type PetListParams,
+  type PetUpdateOptions,
+  PLACEMENT_FIELDS,
+  type ReadOptions,
+  type WriteOptions,
 } from "../types";
 import { validatePet, validatePetForm, validatePetPage } from "../validation";
 
@@ -88,7 +88,13 @@ function expectedTimestamp(value: unknown): string | undefined {
       "pets.update expectedUpdatedAt must be a string or a Date.",
     );
   }
-  return value?.trim() || undefined;
+  const timestamp = value?.trim() || undefined;
+  if (timestamp && !/^[\x20-\x7e]+$/.test(timestamp)) {
+    throw new PawPlacerInputError(
+      "pets.update expectedUpdatedAt has a character the X-Expected-Updated-At header can't carry.",
+    );
+  }
+  return timestamp;
 }
 
 function checkContacts(pet: JsonRecord, label: string) {
@@ -98,12 +104,11 @@ function checkContacts(pet: JsonRecord, label: string) {
       `${label} accepts only one placement contact. Choose one of ${contacts.join(", ")}.`,
     );
   }
-  const key = contacts[0];
-  if (!key) return;
-  const errors = placementContactErrors(key, pet[key]);
-  const first = Object.keys(errors)[0];
-  if (first) {
-    throw new PawPlacerInputError(`${label}.${key}.${first} ${errors[first]}`);
+  for (const key of contacts) {
+    const [problem] = Object.entries(placementContactErrors(key, pet[key]));
+    if (problem) {
+      throw new PawPlacerInputError(`${label}.${key}.${problem.join(" ")}`);
+    }
   }
 }
 
@@ -198,7 +203,7 @@ export class PetsApi {
     return requirePublicOnly(pet, publicOnly);
   }
 
-  /** Creates a pet and returns it. New pets start hidden from adopters. */
+  /** Creates a pet and returns it. */
   async create(pet: PetInput, options?: WriteOptions): Promise<Pet> {
     checkOptions(options, WRITE_OPTIONS, "pets.create");
     return this.transport.request({

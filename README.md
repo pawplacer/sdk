@@ -27,6 +27,8 @@ for (const pet of data) {
 }
 ```
 
+The [examples](./examples/README.md) have short Next.js pages for listing pets and taking applications.
+
 ## Public adoption pages
 
 For anything adopters see, pass `publicOnly: true` to `pets.list` and `pets.get`. You get only the pets your PawPlacer adoption pages list (a public status, **Visible to adopters** on, and not sample data), `total` counts only those, and `pets.get` answers 404 `pet_not_found` for any other pet. The filter runs in the API, and the SDK throws if the API didn't apply it.
@@ -52,7 +54,7 @@ for (const pet of data) {
 
 `label(form, "size", "x_small")` gives `"Extra Small"`, and `label(form, "good_with_dogs", true)` gives `"Yes"`. Lists are joined with commas, yes/no fields give `"Yes"` or `"No"`, an empty value gives `null`, and a value that matches no option, such as one your staff added, comes back unchanged.
 
-[`examples/adoption-site.ts`](./examples/adoption-site.ts) is a complete adoption site backend on `node:http`: a cached pet listing, profiles, the application form with its terms, and applications, with every PawPlacer error mapped to a status for the browser.
+[`pets-page.tsx`](./examples/pets-page.tsx) and [`pet-page.tsx`](./examples/pet-page.tsx) do this in Next.js.
 
 New workspaces can start with sample pets and people. Responses include them while sample data is active, `responseMeta(result)?.sampleData` is `true`, and sample pets have `is_sample: true`; `publicOnly` leaves them out. Keep or clear the sample data in **Settings > Danger Zone** before pointing a website at the workspace.
 
@@ -95,8 +97,8 @@ The `good_with` and `bad_with` lists are deprecated for standard answers. They s
 ```ts
 import { PawPlacerClient } from "pawplacer-sdk";
 
-const client = new PawPlacerClient();
-await client.pets.update("DOG-42", {
+const pawplacer = new PawPlacerClient();
+await pawplacer.pets.update("DOG-42", {
   good_with_dogs: true,
   housetrained: false,
   shots_current: null,
@@ -166,28 +168,28 @@ Send the contact with the pet. PawPlacer saves both together, so you won't end u
 ```ts
 import { PawPlacerClient } from "pawplacer-sdk";
 
-const client = new PawPlacerClient();
-await client.pets.update("DOG-42", {
+const pawplacer = new PawPlacerClient();
+await pawplacer.pets.update("DOG-42", {
   status: "adopted",
   adopter: { name: "Kai Lee", email: "kai@example.org" },
   outcome_date: "2026-11-01",
 });
-await client.pets.update("CAT-12", {
+await pawplacer.pets.update("CAT-12", {
   status: "fostered",
   foster: { id: "74210a65-ae78-4ab2-b48a-3a4ec68a812f" },
   foster_start_date: "2026-11-01",
 });
 
-await client.pets.update("DOG-73", {
+await pawplacer.pets.update("DOG-73", {
   status: "returned_to_owner",
   reclaim_owner: { name: "Sam Lee", phone: "415-555-0138" },
   outcome_date: "2026-11-02",
 });
 ```
 
-**Adoption.** A name and valid email are required. To find a saved adopter, call `client.people.list({ type: "adopter", search: "Kai" })`. Send `adopter: { id }` for a pending or active adopter who has both on file. Sending a name creates a new person even if the email matches. PawPlacer closes any active foster assignment, removes the public listing and records no payment. Use PawPlacer for checkout, date corrections and adoption returns.
+**Adoption.** A name and valid email are required. To find a saved adopter, call `pawplacer.people.list({ type: "adopter", search: "Kai" })`. Send `adopter: { id }` for a pending or active adopter who has both on file. Sending a name creates a new person even if the email matches. PawPlacer closes any active foster assignment, removes the public listing and records no payment. Use PawPlacer for checkout, date corrections and adoption returns.
 
-**Foster care.** You can set `status: "fostered"` now and add the foster later. A saved foster must be active or in training and have room. To create an active foster, send `foster: { name: "Sam Lee" }`. You can include other fields from `client.people.getForm("foster")`.
+**Foster care.** You can set `status: "fostered"` now and add the foster later. A saved foster must be active or in training and have room. To create an active foster, send `foster: { name: "Sam Lee" }`. You can include other fields from `pawplacer.people.getForm("foster")`.
 
 **Return to owner.** The contact is optional. To link a saved person, pass `reclaim_owner: { type, id }`. The type can be `owner`, `volunteer`, `surrender`, `adopter`, `foster` or `donor`. To add a new volunteer, surrender, adopter or foster, send the type and their form fields.
 
@@ -195,7 +197,7 @@ Dates default to today in your workspace. Pick a day during the pet's current st
 
 Use the same fields with `pets.create` or a surrender's `pets[].create`. Give each event its own key. If you lose the response, retry the same request with that key. Leave the contact out of later edits. Older forms can still store ordinary answers under the same keys.
 
-See [record-adoption.ts](https://github.com/pawplacer/sdk/blob/master/examples/record-adoption.ts) for a staff tool that uses a saved adopter and the status key from your pet form.
+[`record-adoption.ts`](./examples/record-adoption.ts) records an adoption by a saved adopter.
 
 ### Check a contact before saving
 
@@ -218,26 +220,16 @@ An empty object means the local checks passed. PawPlacer checks saved contacts, 
 `pets.update` applies only the keys whose value differs from the pet's, so you can send back a pet you read with one field changed. Read-only keys are ignored, and `null` clears an optional field. Pass the `updated_at` you read as `expectedUpdatedAt`, and the update saves only if nobody changed the pet since; otherwise it throws `PawPlacerStaleUpdateError` and changes nothing:
 
 ```ts
-import { PawPlacerClient, PawPlacerStaleUpdateError } from "pawplacer-sdk";
+import { PawPlacerClient } from "pawplacer-sdk";
 
 const pawplacer = new PawPlacerClient();
 
-export async function setDescription(petId: string, description: string) {
-  for (let attempt = 1; ; attempt++) {
-    const pet = await pawplacer.pets.get(petId);
-    try {
-      return await pawplacer.pets.update(
-        pet.id,
-        { ...pet, description },
-        { expectedUpdatedAt: pet.updated_at },
-      );
-    } catch (error: unknown) {
-      if (!(error instanceof PawPlacerStaleUpdateError) || attempt === 3) {
-        throw error;
-      }
-    }
-  }
-}
+const max = await pawplacer.pets.get("DOG-2026-001");
+await pawplacer.pets.update(
+  max.id,
+  { description: `${max.description ?? ""} Loves long walks.`, weight: null },
+  { expectedUpdatedAt: max.updated_at },
+);
 ```
 
 - `status_change_notes` is saved only with a status change in the same update.
@@ -248,33 +240,26 @@ export async function setDescription(petId: string, description: string) {
 
 ### Sync from another system
 
-Key the sync on `custom_id`: look the pet up by your ID, then update it or create it with that ID:
+Use your own ID as the `custom_id`. Update the pet with it, and create the pet if PawPlacer doesn't have it yet:
 
 ```typescript
 import { PawPlacerClient, PawPlacerError, type PetInput } from "pawplacer-sdk";
 
 const pawplacer = new PawPlacerClient();
 
-async function findPet(customId: string) {
+export async function syncPet(externalId: string, pet: PetInput) {
   try {
-    return await pawplacer.pets.get(customId);
+    return await pawplacer.pets.update(externalId, pet);
   } catch (error) {
     if (error instanceof PawPlacerError && error.code === "pet_not_found") {
-      return null;
+      return pawplacer.pets.create({ ...pet, custom_id: externalId });
     }
     throw error;
   }
 }
-
-export async function syncPet(externalId: string, pet: PetInput) {
-  const existing = await findPet(externalId);
-  return existing
-    ? pawplacer.pets.update(existing.id, pet)
-    : pawplacer.pets.create({ ...pet, custom_id: externalId });
-}
 ```
 
-`custom_id` is unique, so a rerun updates the pet and a racing second create fails with an error instead of saving a duplicate. It reads first, and `update` applies only the keys that changed, so a pet that hasn't changed costs reads, not writes.
+`custom_id` is unique, so running it again never saves a duplicate. An update that changes nothing counts as a read, not a write.
 
 ## People and applications
 
@@ -303,53 +288,47 @@ for (const person of data) {
 
 ### Applications
 
-To start a prescreen, use `await pawplacer.people.create({ type: "adopter", name: "Jane Smith", email: "jane@example.com", prescreen: true })`. This also works for fosters and volunteers. A second prescreen for the same email and role is refused. Staff can use **Send full application** from the Inbox or pending profile. The personal link attaches the answers to that profile.
+For a short prescreen, send a name and email:
+
+```ts
+import { PawPlacerClient } from "pawplacer-sdk";
+
+const pawplacer = new PawPlacerClient();
+
+await pawplacer.people.create({
+  type: "adopter",
+  name: "Jane Smith",
+  email: "jane@example.com",
+  prescreen: true,
+});
+```
+
+This also works for fosters and volunteers. A second prescreen for the same email and role is refused. Staff can use **Send full application** from the Inbox or pending profile. The personal link attaches the answers to that profile.
 
 An adopter or foster `application` creates the pending person and saves their answers in application history. Pass `pet_ids: []` for a general application, including when `pet_selection_enabled` is false. When applicants can choose pets, send up to `max_pets` distinct pet IDs. Load the form once, and show the terms from `contracts.get(type)` when `terms_required` is true.
 
-Make a submission ID when the applicant opens the form and send it as `idempotencyKey`. If their submit is sent again (a double click, or your server retrying), the same ID returns the application already saved instead of saving a second one. Any string works:
+Make a submission ID when the applicant opens the form and send it as `idempotencyKey`, so a double click or a retry returns the application already saved:
 
 ```typescript
 import { PawPlacerClient } from "pawplacer-sdk";
 
 const pawplacer = new PawPlacerClient();
-const form = await pawplacer.people.getForm("adopter");
-const askable = new Set(
-  form.fields
-    .filter((field) => !field.internal && field.key !== "tags")
-    .map((field) => field.key),
-);
 
-export async function apply(
+const max = await pawplacer.pets.get("DOG-2026-001", { publicOnly: true });
+const { application } = await pawplacer.people.getForm("adopter");
+
+export async function applyForMax(
   submissionId: string,
-  petIds: string[],
-  applicant: {
-    name: string;
-    email: string;
-    termsAccepted: boolean;
-    answers: Record<string, unknown>;
-  },
+  answers: { name: string; email: string; home_type: string },
 ) {
-  const { application } = form;
-  if (!application?.enabled) {
-    throw new Error("This shelter isn't taking applications online.");
-  }
-  if (petIds.length && !application.pet_selection_enabled) {
-    throw new Error("This form only accepts general applications.");
-  }
-  const answers = Object.fromEntries(
-    Object.entries(applicant.answers).filter(([key]) => askable.has(key)),
-  );
   return pawplacer.people.create(
     {
       ...answers,
       type: "adopter",
-      name: applicant.name,
-      email: applicant.email,
       application: {
-        pet_ids: petIds,
-        template_id: application.template_id,
-        terms_accepted: applicant.termsAccepted,
+        pet_ids: [max.id],
+        template_id: application?.template_id,
+        terms_accepted: true,
       },
     },
     { idempotencyKey: submissionId },
@@ -357,7 +336,9 @@ export async function apply(
 }
 ```
 
-Send only the answers the form asks for: unknown keys are refused, and an application can't carry `tags`. If staff replaced the form since you loaded it, the API answers 409 `form_changed`; reload it and ask the applicant again. A site that takes applications needs a **Write + read** key on its server.
+Send only the answers the form asks for. Leave out `internal` fields and `tags`, which are for staff. If staff replaced the form since you loaded it, the API answers 409 `form_changed`; reload it and ask the applicant again. A site that takes applications needs a **Write + read** key on its server.
+
+[`apply-page.tsx`](./examples/apply-page.tsx) does this in Next.js.
 
 ### Surrenders
 
@@ -559,7 +540,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` lints and format-checks with Biome, typechecks the source, tests, and consumer types, runs the tests (including one that starts [`examples/adoption-site.ts`](./examples/adoption-site.ts) against a stub API), builds the package, loads the build with `require` and `import`, and typechecks every TypeScript block in this README and the changelog against the build.
+`npm run check` lints and format-checks with Biome, typechecks the source, tests, and consumer types, runs the tests, builds the package, loads the build with `require` and `import`, and typechecks the [examples](./examples/README.md) and every TypeScript block in this README and the changelog against the build.
 
 ## Support
 
